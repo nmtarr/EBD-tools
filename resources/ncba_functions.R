@@ -70,6 +70,41 @@ connect_ncba_db <- function(database, collection){
 }
 
 
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+pipe_contains <- function(x, value) {
+  # Match a value inside a pipe-delimited field like "A|B|C".
+  vals <- ifelse(is.na(x), "", as.character(x))
+  pieces <- strsplit(vals, "\\\\|")
+  vapply(pieces, function(p) value %in% trimws(p), logical(1))
+}
+
+
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+filter_project_records <- function(df, project) {
+  # Filter records using modern project fields first, then legacy fallback.
+  if (is.null(project)) {
+    return(df)
+  }
+
+  if ("project_identifiers" %in% names(df)) {
+    return(df[pipe_contains(df$project_identifiers, project), , drop = FALSE])
+  }
+
+  if ("project_names" %in% names(df)) {
+    return(df[pipe_contains(df$project_names, project), , drop = FALSE])
+  }
+
+  if ("project_code" %in% names(df)) {
+    return(df[df$project_code == project, , drop = FALSE])
+  }
+
+  warning("No project field found in provided data.")
+  df[0, , drop = FALSE]
+}
+
+
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
 get_blocks <- function(
@@ -187,6 +222,24 @@ to_EBD_format <- function(dataframe, drop = FALSE) {
   # Column capitalization ------------------------------------------------------
   names(dataframe) <- str_to_lower(names(dataframe))
 
+  # Field harmonization --------------------------------------------------------
+  # Keep legacy aliases so existing functions continue to work while supporting
+  # EBD v1.16 names.
+  if (!"protocol_type" %in% names(dataframe) &&
+      "observation_type" %in% names(dataframe)) {
+    dataframe$protocol_type <- dataframe$observation_type
+  }
+
+  if (!"trip_comments" %in% names(dataframe) &&
+      "checklist_comments" %in% names(dataframe)) {
+    dataframe$trip_comments <- dataframe$checklist_comments
+  }
+
+  if (!"project_code" %in% names(dataframe) &&
+      "project_identifiers" %in% names(dataframe)) {
+    dataframe$project_code <- dataframe$project_identifiers
+  }
+
   # Column exclusion (dropping) ------------------------------------------------
   # Some names are in the EBD but not the example data set from auk, add them.
   EBD_names <- EBD_fields(case = "lower")
@@ -205,7 +258,7 @@ to_EBD_format <- function(dataframe, drop = FALSE) {
                      duration_minutes = as.integer(duration_minutes),
                      effort_area_ha = as.numeric(effort_area_ha),
                      all_species_reported = as.logical(all_species_reported),
-                     exotic_code = as.logical(exotic_code),
+                     exotic_code = as.character(exotic_code),
                      observation_date = as.Date(observation_date),
                      observation_count = as.character(observation_count),
                      has_media = as.logical(has_media),
@@ -218,7 +271,7 @@ to_EBD_format <- function(dataframe, drop = FALSE) {
                      duration_minutes = as.integer(duration_minutes),
                      effort_area_ha = as.numeric(effort_area_ha),
                      all_species_reported = as.logical(all_species_reported),
-                     exotic_code = as.logical(exotic_code),
+                     exotic_code = as.character(exotic_code),
                      observation_date = as.Date(observation_date)
     )
   }
@@ -1111,12 +1164,9 @@ get_checklists <- function(database = "AtlasCache", EBD_fields_only = TRUE,
     # Connect to the NCBA database
     connection <- connect_ncba_db("ebd_mgmt", "ncba_functions_ebd_view")
 
-    # Define a query sequentially.  First, address project
-    if (is.null(project) == TRUE) {
-      query <- '{}'
-    } else {
-      query <- str_interp('{"PROJECT_CODE" : "${project}"}')
-    }
+    # Define query sequentially. Project filtering is done after retrieval
+    # because EBD v1.16 replaces PROJECT_CODE with project name/identifier lists.
+    query <- '{}'
 
     # Next, address observer
     if (is.null(observer) == FALSE) {
@@ -1169,6 +1219,8 @@ get_checklists <- function(database = "AtlasCache", EBD_fields_only = TRUE,
 
     # Retrieve the checklists
     checklists <- connection$find(query = query, fields = fields)
+    names(checklists) <- str_to_lower(names(checklists))
+    checklists <- filter_project_records(checklists, project)
   }
 
 
@@ -1191,6 +1243,9 @@ get_checklists <- function(database = "AtlasCache", EBD_fields_only = TRUE,
         read_sampling() %>%
         data.frame()
     }
+
+    names(sampling) <- str_to_lower(names(sampling))
+    sampling <- filter_project_records(sampling, project)
 
     # Pull out desired block and observer
     if (is.null(observer) == FALSE) {
@@ -1250,14 +1305,15 @@ get_all_checklists <- function(drop_ncba_col=TRUE){
   colnames(checklists)[1] <- c("checklist_id")
 
   if (drop_ncba_col == TRUE) {checklists %>% select(
-    c(checklist_id, last_edited_date, county, county_code,
-      iba_code, bcr_code, usfws_code, atlas_block,
-      locality, locality_id, locality_type, latitude,
-      longitude, observation_date, time_observations_started,
-      observer_id, sampling_event_identifier, protocol_type,
-      protocol_code, project_code, duration_minutes,
-      effort_distance_km, effort_area_ha, number_observers,
-      all_species_reported, group_identifier, trip_comments))}
+    any_of(c("checklist_id", "last_edited_date", "county", "county_code",
+      "iba_code", "bcr_code", "usfws_code", "atlas_block",
+      "locality", "locality_id", "locality_type", "latitude",
+      "longitude", "observation_date", "time_observations_started",
+      "observer_id", "observer_orcid_id", "sampling_event_identifier",
+      "observation_type", "protocol_name", "protocol_code",
+      "project_names", "project_identifiers", "duration_minutes",
+      "effort_distance_km", "effort_area_ha", "number_observers",
+      "all_species_reported", "group_identifier", "checklist_comments")))}
   else {checklists <- checklists}
 
   # Coerce data types of some columns to match eBird database format
@@ -1327,12 +1383,8 @@ get_observations <- function(database = "AtlasCache", species = NULL,
     connection <- connect_ncba_db("ebd_mgmt", "ncba_functions_ebd_view")
 
     # ---------- QUERY DEFINITION ----------
-    # Define a query sequentially.  First, address project
-    if (is.null(project) == TRUE) {
-      query <- '{}'
-    } else {
-      query <- str_interp('{"PROJECT_CODE" : "${project}"}')
-    }
+    # Project filtering is done after retrieval for v1.16 compatibility.
+    query <- '{}'
 
     # Next, address observer
     if (is.null(observer) == FALSE) {
@@ -1419,6 +1471,9 @@ get_observations <- function(database = "AtlasCache", species = NULL,
         unnest(cols = (c(OBSERVATIONS)))
     }
 
+    names(records) <- str_to_lower(names(records))
+    records <- filter_project_records(records, project)
+
     # Second pass at dropping unwanted fields
     # (needed because of nested fields).
     if (is.null(fields) == FALSE) {
@@ -1455,10 +1510,8 @@ get_observations <- function(database = "AtlasCache", species = NULL,
         data.frame()
     }
 
-    # Pull out desired project
-    if (is.null(project) == FALSE) {
-      ebd <- filter(ebd, project_code == project)
-    }
+    names(ebd) <- str_to_lower(names(ebd))
+    ebd <- filter_project_records(ebd, project)
 
     # Pull out desired block
     if (is.null(block) == FALSE) {
@@ -1551,12 +1604,8 @@ get_breeding_records <- function(behaviors = NULL,
     connection <- connect_ncba_db("ebd_mgmt", "ebd")
 
     # ---------- QUERY DEFINITION ----------
-    # Define a query sequentially.  First, address project
-    if (is.null(project) == TRUE) {
-      query <- '{}'
-    } else {
-      query <- str_interp('{"PROJECT_CODE" : "${project}"}')
-    }
+    # Project filtering is done after retrieval for v1.16 compatibility.
+    query <- '{}'
 
     # Next, address observer
     if (is.null(observer) == FALSE) {
@@ -1640,6 +1689,9 @@ get_breeding_records <- function(behaviors = NULL,
       filter(BREEDING_CODE %in% behaviors) # Rows for non-target records detected along
     # with target records exist and need to be dropped.
 
+    names(records) <- str_to_lower(names(records))
+    records <- filter_project_records(records, project)
+
     # Second pass at dropping unwanted fields (needed because of nested fields).
     if (is.null(fields) == FALSE) {
       # Get a list of names from fields that are still in the columns of records
@@ -1673,10 +1725,8 @@ get_breeding_records <- function(behaviors = NULL,
         data.frame()
     }
 
-    # Pull out desired project
-    if (is.null(project) == FALSE) {
-      ebd <- filter(ebd, project_code == project)
-    }
+    names(ebd) <- str_to_lower(names(ebd))
+    ebd <- filter_project_records(ebd, project)
 
     # Pull out desired block
     if (is.null(block) == FALSE) {
@@ -2141,7 +2191,7 @@ locality_type_pie <- function(checklists){
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
 protocol_table <- function(records) {
-  # Returns a summary table of protocol type values from a data frame.
+  # Returns a summary table of observation type values from a data frame.
   #
   # Description:
   # Works for data frames of observation or checklist records. The data frame
@@ -2151,24 +2201,29 @@ protocol_table <- function(records) {
   # Arguments:
   # records -- a data frame of records in in the EBD format.  Can be
   #   observation or checklist records.  Needs to have the duration_minutes
-  #   and protocol_type columns.
+  #   and observation_type columns.
+
+  if (!"observation_type" %in% names(records) &&
+      "protocol_type" %in% names(records)) {
+    records$observation_type <- records$protocol_type
+  }
 
   # Build the basic table
   basic <- records %>%
-    group_by(protocol_type) %>%
+    group_by(observation_type) %>%
     summarize(number = n(), percentage = 100 * (number / nrow(records))) %>%
-    arrange(protocol_type)
+    arrange(observation_type)
 
   # Make a column for total hours
   th <- records %>%
     mutate(hours = duration_minutes / 60) %>%
-    group_by(protocol_type) %>%
+    group_by(observation_type) %>%
     summarize(duration_hours = sum(hours)) %>%
-    arrange(protocol_type)
+    arrange(observation_type)
 
   # Add the column with a join
   out <- basic %>%
-    left_join(th, by = "protocol_type")
+    left_join(th, by = "observation_type")
 
   return(out)
 }
@@ -2260,33 +2315,38 @@ duration_distance_table <- function(records) {
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
 protocol_type_pie <- function(checklists){
-  # Describe the protocol types present as a pie chart: whether checklists are
+  # Describe the observation types present as a pie chart: whether checklists are
   #   traveling, stationary, etc.
   #
   # Arguments:
-  # checklists -- data frame of checklists w/ protocol_type.
+  # checklists -- data frame of checklists w/ observation_type.
   #
   # Example:
   # protocol.pie <- protocol_type_pie(get_all_checklists(config,
   #                                                        drop_ncba_col=TRUE))
   # plot(protocol.pie)
 
-  by_protocol_type <- checklists %>%
-    group_by(protocol_type) %>%
+  if (!"observation_type" %in% names(checklists) &&
+      "protocol_type" %in% names(checklists)) {
+    checklists$observation_type <- checklists$protocol_type
+  }
+
+  by_observation_type <- checklists %>%
+    group_by(observation_type) %>%
     summarize(count = n())
 
   ## Print table
-  #knitr::kable(by_protocol_type,
-  #             caption="Count of checklists per protocol type")
+  #knitr::kable(by_observation_type,
+  #             caption="Count of checklists per observation type")
 
   # Pie chart
-  pie <- ggplot(data=by_protocol_type, aes(x="", y=count, fill=protocol_type)) +
+  pie <- ggplot(data=by_observation_type, aes(x="", y=count, fill=observation_type)) +
     geom_bar(stat="identity", width=1) +
     coord_polar("y", start=0) +
     scale_fill_viridis_d(alpha = 1, option="D") +
     theme_void() +
     labs(title="", caption="") +
-    guides(fill=guide_legend(title="Protocol Type"))
+    guides(fill=guide_legend(title="Observation Type"))
 }
 
 # ------------------------------------------------------------------------------
@@ -2330,7 +2390,7 @@ records_as_sf <- function(records_df, kind, method, fill_na_km = 0.1) {
   #
   #   Arguments:
   #   records_df -- data frame of records with latitude, longitude,
-  #     checklists_id or sampling_event_identifier, atlas_block, protocol_type,
+  #     checklists_id or sampling_event_identifier, atlas_block, observation_type,
   #     and effort_distance_km columns.
   #   kind -- "checklists" or "observations" to identify what type of records are
   #     in the data frame.  Individual species data will be observations.
@@ -2342,18 +2402,23 @@ records_as_sf <- function(records_df, kind, method, fill_na_km = 0.1) {
   #
   #   Results:
   #   A spatial (simple features) data frame with columns for sampling_event_identifier or
-  #     sampling_event_identifier, atlas_block, protocol_type,
+  #     sampling_event_identifier, atlas_block, observation_type,
   #     effort_distance_km, latitude, longitude and observation_count and
   #     breeding_code if the kind is observations.
   library(sf)
 
+  if (!"observation_type" %in% names(records_df) &&
+      "protocol_type" %in% names(records_df)) {
+    records_df$observation_type <- records_df$protocol_type
+  }
+
   if (kind == "checklists"){
     records_df <- records_df %>%
-      select(sampling_event_identifier, atlas_block, protocol_type, effort_distance_km,
+      select(sampling_event_identifier, atlas_block, observation_type, effort_distance_km,
              latitude, longitude)
   } else {
     records_df <- records_df %>%
-      select(sampling_event_identifier, atlas_block, protocol_type,
+      select(sampling_event_identifier, atlas_block, observation_type,
              effort_distance_km, latitude, longitude, observation_count,
              breeding_code)
   }
@@ -2679,8 +2744,7 @@ nonEBD_fields <- function(case = "upper") {
               "NCBA_NOCTURNAL", "NCBA_NOCTURNAL_DURATION",
               "NCBA_NOCTURNAL_PARTIAL", "NCBA_OBSDT_UTC", "NCBA_SEASON",
               "NCBA_QUARTER", "NCBA_INKIND", "NCBA_BLOCK_CODE",
-              "NOCTURNAL", "ID_NCBA_BLOCK_CODE", "SUBSPECIES_SCIENTIFIC_NAME",
-              "SUBSPECIES_COMMON_NAME")
+              "NOCTURNAL", "ID_NCBA_BLOCK_CODE")
   if (case == "lower") {
     return (str_to_lower((fields)))
   } else {
@@ -2692,17 +2756,19 @@ EBD_fields <- function(case = "upper") {
   # Returns a list of fields present in an EBD download
   fields <- c("checklist_id", "global_unique_identifier", "last_edited_date",
               "taxonomic_order", "category", "common_name", "scientific_name",
+              "subspecies_common_name", "subspecies_scientific_name",
               "observation_count", "breeding_code", "breeding_category",
               "age_sex", "country", "country_code", "state", "state_code",
               "county", "county_code", "iba_code", "bcr_code", "usfws_code",
               "atlas_block", "locality", "locality_id", "locality_type",
               "latitude", "longitude", "observation_date",
-              "time_observations_started", "observer_id",
-              "sampling_event_identifier", "protocol_type", "protocol_code",
-              "project_code", "duration_minutes", "effort_distance_km",
+              "time_observations_started", "observer_id", "observer_orcid_id",
+              "sampling_event_identifier", "observation_type", "protocol_name",
+              "protocol_code", "project_names", "project_identifiers",
+              "duration_minutes", "effort_distance_km",
               "effort_area_ha", "number_observers", "all_species_reported",
               "group_identifier", "has_media", "approved", "reviewed",
-              "reason", "trip_comments", "species_comments", "behavior_code",
+              "reason", "checklist_comments", "species_comments", "behavior_code",
               "taxon_concept_id", "exotic_code", "year")
   if (case == "upper") {
     return (str_to_upper((fields)))
