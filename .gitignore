@@ -119,3 +119,7 @@ venv.bak/
 development/ncba_config.r
 resources/ncba_config.r
 .Rproj.user
+/tests/*.R
+/tests/*.ipynb
+/tests/*.qmd
+/tests/*.rmd

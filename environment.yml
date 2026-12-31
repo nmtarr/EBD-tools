@@ -1,0 +1,25 @@
+name: ebd-tools
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - r-base
+  - r-tidyverse
+  - r-sf
+  - r-tmap >=4.4
+  - r-ggplot2 >=4.0
+  - r-ggiraph
+  - r-maps
+  - r-hms
+  - r-lubridate
+  - r-gridbase
+  - r-rcolorbrewer
+  - r-irkernel
+  - r-rmarkdown
+  - r-knitr
+  - jupyterlab
+  - quarto
+  - pandoc
+
+# r-auk is not available on conda-forge. After creating/updating the environment, run:
+# conda run -n ebd-tools Rscript -e 'install.packages("auk", lib = .Library, repos = "https://cloud.r-project.org")'

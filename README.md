@@ -2,19 +2,57 @@
 
 EBD-tools provides R functions for exploring and summarizing eBird Basic
 Dataset (EBD) downloads. It is intended for birders who want to analyze their
-own data, with examples and existing workflows for North Carolina and Orange
-County, North Carolina.
+own data.
 
 ## Getting started
 
-Install the packages used by the functions:
+### Create the Conda environment
 
-```r
-install.packages(c(
-  "tidyverse", "sf", "tmap", "auk", "maps", "hms",
-  "gridBase", "RColorBrewer", "ggiraph"
-))
+From the repository root, create the environment:
+
+```sh
+conda env create -f environment.yml
+conda activate ebd-tools
 ```
+
+If the environment already exists, update it instead:
+
+```sh
+conda env update -n ebd-tools -f environment.yml
+conda activate ebd-tools
+```
+
+`auk` is not available on Conda-forge, so install it from CRAN into the
+environment's R library:
+
+```sh
+conda run -n ebd-tools Rscript -e 'install.packages("auk", lib = .Library, repos = "https://cloud.r-project.org")'
+```
+
+To use this R environment in Jupyter, register its kernel once:
+
+```sh
+conda run -n ebd-tools Rscript -e 'IRkernel::installspec(user = TRUE, name = "ebd-tools", displayname = "R (ebd-tools)")'
+```
+
+Then launch Jupyter from the activated environment and select **R (ebd-tools)**:
+
+```sh
+conda activate ebd-tools
+jupyter lab
+```
+
+The same environment can be used for R scripts, R Markdown, and Quarto. For
+example, run `Rscript` or `quarto render path/to/document.qmd` after activating
+it.
+
+Check that `auk` is available in this environment with:
+
+```sh
+conda run -n ebd-tools Rscript -e 'cat(find.package("auk"), "\n"); print(packageVersion("auk"))'
+```
+
+### Load the functions
 
 From the repository root, load the functions:
 
