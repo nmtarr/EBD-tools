@@ -2,7 +2,7 @@
 blocks_path <- "//ncba_blocks.shp"
 config <- "~/s/ncba_config.R"
 setwd("~/Code/NCBA/resources")
-source("ncba_functions.R")
+source("ebd_tools.R")
 setwd("~//Workspace/")
 
 library(tidyverse)

@@ -32,7 +32,7 @@ library(hms)
 library(lubridate)
 library(tmap)
 setwd("~/Code/NCBA/resources")
-source("ncba_functions.R")
+source("ebd_tools.R")
 config <- "~/Documents/NCBA/Scripts/ncba_config.R"
 setwd("~/Documents/NCBA/species/")
 ```

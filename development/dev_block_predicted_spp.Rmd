@@ -9,7 +9,7 @@ output: word_document
 if(!require(here)) install.packages(
   "here", repos = "http://cran.us.r-project.org")
   
-source(here("resources", "ncba_functions.R"))
+source(here("resources", "ebd_tools.R"))
 
 knitr::opts_knit$set(root.dir = work_dir)
 knitr::opts_chunk$set(

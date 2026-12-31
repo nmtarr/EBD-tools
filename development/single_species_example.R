@@ -1,10 +1,10 @@
 # N. Tarr, 4/2/2022
 # 
-# Example script showing how to use the ncba_functions.
+# Example script showing how to use the ebd_tools.
 blocks.path <- "~/Datasets/ncba_blocks.shp"
 config <- "~/Documents/NCBA/Scripts/ncba_config.R"
 setwd("~/Code/NCBA/resources")
-source("ncba_functions.R")
+source("ebd_tools.R")
 setwd("~/Documents/NCBA/Workspace/")
 
 library(tidyverse)
@@ -14,7 +14,7 @@ library(sf)
 
 # Import the atlas functions
 setwd("~/Code/NCBA/resources")
-source("ncba_functions.R")
+source("ebd_tools.R")
 
 # Identify location of config file
 config <- "~/Documents/NCBA/Scripts/ncba_config.R"

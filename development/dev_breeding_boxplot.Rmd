@@ -12,7 +12,7 @@ output:
 # setwd("~/Code/NCBA/resources")
 if(!require(here)) install.packages(
   "here", repos = "http://cran.us.r-project.org")
-source(here("resources", "ncba_functions.R"))
+source(here("resources", "ebd_tools.R"))
 
 knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
 library(auk)

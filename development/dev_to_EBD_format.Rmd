@@ -9,7 +9,7 @@ output: word_document
 # setwd("~/Code/NCBA/resources")
 if(!require(here)) install.packages(
   "here", repos = "http://cran.us.r-project.org")
-source(here("resources", "ncba_functions.R"))
+source(here("resources", "ebd_tools.R"))
 
 knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
 knitr::opts_chunk$set(
@@ -51,7 +51,7 @@ print(head(observations2))
 # Tests
 
 ## Dropping columns
-Test that columns are dropped appropriately.  Refers to lists of EBD and non-EBD columns that can be returned from ncba_functions.R.  First get and test records from AtlasCache.
+Test that columns are dropped appropriately.  Refers to lists of EBD and non-EBD columns that can be returned from ebd_tools.R.  First get and test records from AtlasCache.
 ```{r}
 # Get observations from AtlasCache
 AC.obs.T <- get_observations(species = "King Rail", database = "AtlasCache", 

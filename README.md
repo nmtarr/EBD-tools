@@ -78,7 +78,7 @@ __species_summaries__ -- summaries of species data; individual species or specie
 Use of the code requires a config file and access to the Atlas Cache requires special permission.  Contact Scott Anderson with inquiries.
 
 ## Usage
-To access functions, set your working directory to "../NCBA/resources" (the path to your copy of the repo) and then run 'source("ncba_functions.R")'.
+From the repository root, load the functions with `source("resources/ebd_tools.R")`.
 
 To use a (template) script, copy it to a working directory (project folder) on your machine, edit paths and variables where necessary to reflect your computing environment, and run in RStudio.
 

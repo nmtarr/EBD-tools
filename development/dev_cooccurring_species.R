@@ -4,7 +4,7 @@
 # setwd("~/Code/NCBA/resources")
 if(!require(here)) install.packages(
   "here", repos = "http://cran.us.r-project.org")
-source(here("resources", "ncba_functions.R"))
+source(here("resources", "ebd_tools.R"))
 
 library(auk)
 

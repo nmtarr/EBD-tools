@@ -1,11 +1,8 @@
-# Functions for often-repeated actions associated with NCBA data management and
-# analysis
+# Functions for working with eBird Basic Dataset (EBD) and related NCBA data.
 #
-# To access these functions, run 'source("ncba_functions.R")' in your R console,
-# script, or R markdown document.  If your working directory is not where
-# this file is stored, then replace "ncba_functions.R" with the path to the file
-# For example, 'source("C:/Code/NCBA/ncba_functions.R").  The functions can
-# then be called by their names.
+# To access these functions from the repository root, run
+# source("resources/ebd_tools.R") in your R console, script, or R Markdown
+# document. The functions can then be called by their names.
 
 # this package loads the working directory from the R Studio Project
 # be sure to open in R Studio and create a project from the root

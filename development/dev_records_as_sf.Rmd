@@ -8,7 +8,7 @@ output:
 # setwd("~/Code/NCBA/resources")
 if(!require(here)) install.packages(
   "here", repos = "http://cran.us.r-project.org")
-source(here("resources", "ncba_functions.R"))
+source(here("resources", "ebd_tools.R"))
 
 knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
 knitr::opts_chunk$set(
@@ -27,7 +27,7 @@ records_as_sf
 
 # Usage
 
-ncba_functions has a function that returns a spatial data frame of NC counties in the 6542 CRS.  Get that for use later in maps.
+ebd_tools has a function that returns a spatial data frame of NC counties in the 6542 CRS.  Get that for use later in maps.
 ```{r}
 counties <- counties_NC()
 ```
@@ -78,7 +78,7 @@ print(head(footprints))
 
 Plot just the records that confirm breeding
 ```{r}
-# Get our list of confirmation codes from ncba_functions
+# Get our list of confirmation codes from ebd_tools
 conf_codes <- breeding_codes()["confirmed"][[1]]
 
 # Select only those records that confirm

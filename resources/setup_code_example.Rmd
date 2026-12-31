@@ -4,7 +4,7 @@ Running the following lines of code will load the NCBA functions and connect to 
 setwd("~/Code/NCBA/resources")
 
 # Load the NCBA functions
-source("ncba_functions.R")
+source("ebd_tools.R")
 
 # connect to a specific collection (table)
 connection <- connect_ncba_db(ncba_config = config, database = "ebd_mgmt", 
@@ -14,7 +14,7 @@ connection <- connect_ncba_db(ncba_config = config, database = "ebd_mgmt",
 Here is the same code without any comments
 ```{r}
 setwd("~/Code/NCBA/resources")
-source("ncba_functions.R")
+source("ebd_tools.R")
 connection <- connect_ncba_db(ncba_config = config, database = "ebd_mgmt", 
                               collection = "ebd")
 ```

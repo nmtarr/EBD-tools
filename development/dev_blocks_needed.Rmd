@@ -11,7 +11,7 @@ output:
 # setwd("~/Code/NCBA/resources")
 if(!require(here)) install.packages(
   "here", repos = "http://cran.us.r-project.org")
-source(here("resources", "ncba_functions.R"))
+source(here("resources", "ebd_tools.R"))
 
 knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
 knitr::opts_chunk$set(
@@ -94,7 +94,7 @@ ggplot() +
 ```
 
 # Tests
-This function relies almost entirely on other ncba_functions that were tested elsewhere, thus formal tests are not necessary.  However, various species can be explored to assure that results are as they should be.
+This function relies almost entirely on other ebd_tools that were tested elsewhere, thus formal tests are not necessary.  However, various species can be explored to assure that results are as they should be.
 ```{r}
 # Get a dataframe of blocks that need observations
 needed_sf <- blocks_needed(species = "Red-breasted Nuthatch", 

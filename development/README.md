@@ -10,7 +10,7 @@ Development of the "development" folder requires us to keep better branch organi
 
 master -- develop -- species-stats
 
-"species-stats": Development of Rmarkdown scripts and updating the ncba_functions. These edits should be merged with the develop branch. Workflow:
+"species-stats": Development of Rmarkdown scripts and updating the ebd_tools. These edits should be merged with the develop branch. Workflow:
 
     git pull origin develop
     git checkout species-stats
