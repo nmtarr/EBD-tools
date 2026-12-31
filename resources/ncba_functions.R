@@ -75,7 +75,7 @@ connect_ncba_db <- function(database, collection){
 pipe_contains <- function(x, value) {
   # Match a value inside a pipe-delimited field like "A|B|C".
   vals <- ifelse(is.na(x), "", as.character(x))
-  pieces <- strsplit(vals, "\\\\|")
+  pieces <- strsplit(vals, "|", fixed = TRUE)
   vapply(pieces, function(p) value %in% trimws(p), logical(1))
 }
 
@@ -789,7 +789,8 @@ breeding_map <- function(species) {
 breeding_boxplot <- function(species, data, type = "interactive",
                              pallet = "Paired", omit_codes = NULL,
                              lump = NULL, drop=TRUE, cex.x.axis = 0.9,
-                             cex.y.axis = 0.8, subtitle = NULL) {
+                             cex.y.axis = 0.8, subtitle = NULL,
+                             x_axis = c("data", "calendar_year")) {
   # Produces a boxplot of breeding codes over calendar day.
   #
   # Description:
@@ -815,6 +816,8 @@ breeding_boxplot <- function(species, data, type = "interactive",
   #   there.
   # drop -- TRUE or FALSE whether to include unreported codes in the plot
   # subtitle -- NULL or text that you wish to use as a subtitle.
+  # x_axis -- use the data range ("data") or January 1 to January 1
+  #   ("calendar_year") for the x-axis.
   #
   # Notes:
   # It is possible to use this function for plots of breeding code(s) records
@@ -828,21 +831,48 @@ breeding_boxplot <- function(species, data, type = "interactive",
   library(ggiraph)
   library(ggplot2)
 
+  x_axis <- match.arg(x_axis)
+
   # Data prep ------------------------------------------------------------------
   ebird <- data # This should eventually be removed and ebird renamed.
+
+  # Validate expected input early to avoid opaque plotting errors.
+  if (!is.data.frame(ebird)) {
+    stop("'data' must be a data frame.")
+  }
+
+  needed <- c("breeding_code", "observation_date")
+  missing_cols <- setdiff(needed, names(ebird))
+  if (length(missing_cols) > 0) {
+    stop(paste0("Missing required column(s): ",
+                paste(missing_cols, collapse = ", "),
+                "."))
+  }
+
+  if (nrow(ebird) == 0) {
+    stop("No records were provided to breeding_boxplot().")
+  }
 
   # replace breeding code entries "" with NULL
   ebird["breeding_code"][ebird["breeding_code"] == ""] <- "NULL"
 
   # remove white space from evidence codes
-  ebird$breeding_code <- trimws(ebird$breeding_code)
+  ebird$breeding_code <- trimws(as.character(ebird$breeding_code))
 
   # put all dates within the same year -- ignores leap year
-  ebird$observation_date <- sub("^20\\d\\d", year(now()) - 1,
-                                ebird$observation_date)
+  plot_year <- year(now()) - 1
+  ebird$observation_date <- sub("^20\\d\\d", plot_year,
+                                as.character(ebird$observation_date))
 
   # make obsdate a date object
-  ebird$obsdate <- as.Date(ebird$observation_date, "%Y-%m-%d")
+  ebird$obsdate <- suppressWarnings(as.Date(ebird$observation_date, "%Y-%m-%d"))
+
+  axis_limits <- as.Date(c(
+    sprintf("%d-01-01", plot_year),
+    sprintf("%d-01-01", plot_year + 1)
+  ))
+  axis_breaks <- seq(from = axis_limits[1], to = axis_limits[2] - 1,
+                     by = "month")
 
   # Manage Breeding Codes ------------------------------------------------------
   # set drop to true if lump is used
@@ -925,6 +955,21 @@ breeding_boxplot <- function(species, data, type = "interactive",
                                     ordered = TRUE))
   }
 
+  # Keep only rows that can be plotted.
+  ebird <- ebird %>%
+    filter(is.na(obsdate) == FALSE,
+           is.na(breeding_code) == FALSE,
+           breeding_code != "")
+
+  if (nrow(ebird) == 0 || length(codelevels) == 0) {
+    stop(
+      paste0(
+        "No plottable data after preprocessing. ",
+        "Check that records contain valid observation_date values and breeding_code entries."
+      )
+    )
+  }
+
 
   # Colors ---------------------------------------------------------------------
   # associate colors with codelevels
@@ -944,27 +989,32 @@ breeding_boxplot <- function(species, data, type = "interactive",
   # Non-interactive plot -------------------------------------------------------
   if (type == "non-interactive") {
     # plot "empty" box plot
+    # Horizontal boxplots use ylim for the horizontal data axis.
     boxplot(obsdate ~ breeding_code, horizontal = TRUE,
             cex.axis = cex.y.axis, xaxt = "n", data = ebird, border = "white",
             main = species, las = 2, xlab = "Calendar Day",
             ylab = "", show.names = TRUE,
+            ylim = if (x_axis == "calendar_year") as.numeric(axis_limits) else NULL,
             na.action = na.pass)
 
     have_dates <- subset(ebird, is.na(observation_date) == FALSE)
-    date0 <- round_date(min(have_dates$obsdate), "month")
-    date1 <- round_date(max(have_dates$obsdate), "month")
-    labels <- seq(from = date0, to = date1, by = "month")
-
-    if (length(unique(month(have_dates$obsdate))) == 1) {
-      labels <- c(min(have_dates$obsdate), max(have_dates$obsdate))
-      labels <- unique(labels)  # in case there's only one obs
+    if (x_axis == "calendar_year") {
+      labels <- axis_breaks
     } else {
-      # limit labels to those within observed range
-      ##int <- interval(min(have_dates$obsdate), max(have_dates$obsdate))
-      ##labels <- labels[labels %within% int]
+      date0 <- round_date(min(have_dates$obsdate), "month")
+      date1 <- round_date(max(have_dates$obsdate), "month")
+      labels <- seq(from = date0, to = date1, by = "month")
 
-      if (nrow(have_dates) > 1 && length(labels) == 1) {
+      if (length(unique(month(have_dates$obsdate))) == 1) {
         labels <- unique(c(min(have_dates$obsdate), max(have_dates$obsdate)))
+      } else {
+        # limit labels to those within observed range
+        ##int <- interval(min(have_dates$obsdate), max(have_dates$obsdate))
+        ##labels <- labels[labels %within% int]
+
+        if (nrow(have_dates) > 1 && length(labels) == 1) {
+          labels <- unique(c(min(have_dates$obsdate), max(have_dates$obsdate)))
+        }
       }
     }
 
@@ -1033,6 +1083,12 @@ breeding_boxplot <- function(species, data, type = "interactive",
     # Boxplot
     result  <- ggplot(data = records2) +
       geom_boxplot(aes(x = obsdate, y = breeding_code)) +
+      scale_x_date(
+        limits = if (x_axis == "calendar_year") axis_limits else NULL,
+        breaks = if (x_axis == "calendar_year") axis_breaks else waiver(),
+        date_labels = if (x_axis == "calendar_year") "%b %d" else NULL,
+        expand = if (x_axis == "calendar_year") c(0, 0) else waiver()
+      ) +
       facet_wrap(~ ECOREGION, nrow=3) +
       labs(y="Breeding Code", x="Calendar Day", title = species)
     plot(result)
@@ -1054,6 +1110,12 @@ breeding_boxplot <- function(species, data, type = "interactive",
                              show.legend = FALSE,
                              position = position_jitter(width = .2,
                                                         height = .2)) +
+      scale_x_date(
+        limits = if (x_axis == "calendar_year") axis_limits else NULL,
+        breaks = if (x_axis == "calendar_year") axis_breaks else waiver(),
+        date_labels = if (x_axis == "calendar_year") "%b %d" else NULL,
+        expand = if (x_axis == "calendar_year") c(0, 0) else waiver()
+      ) +
       theme_minimal() + labs(title = species)
 
     girafe(ggobj = gg_point, width_svg=10,
@@ -1328,7 +1390,7 @@ get_all_checklists <- function(drop_ncba_col=TRUE){
 # ------------------------------------------------------------------------------
 get_observations <- function(database = "AtlasCache", species = NULL,
                              observer = NULL, block = NULL,
-                             project = "EBIRD_ATL_NC", EBD_fields_only = FALSE,
+                             project = "North Carolina Bird Atlas", EBD_fields_only = FALSE,
                              fields = NULL) {
   # Returns a data frame of species observations
   #
