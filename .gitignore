@@ -3,7 +3,6 @@
 # NCBA config files
 *.Rproj
 ncba_config.r
-shinyapp/ncba_config.r
 development/ncba_config.r
 resources/ncba_config.r
 
@@ -117,9 +116,6 @@ venv.bak/
 # mypy
 .mypy_cache/
 
-#shiny app deployment info
-rsconnect
-shinyapp/ncba_config.r
 development/ncba_config.r
 resources/ncba_config.r
 .Rproj.user
