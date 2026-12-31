@@ -22,11 +22,13 @@ notebook_test_data <- function() {
     observer_id = c("observer-1", "observer-1", "observer-1", "observer-2",
                     "observer-2", "observer-2"),
     project_identifiers = c("P1|P2", "P1", "P1", "P2", "P2", ""),
+    group_identifier = "",
     longitude = c(-78.6, -78.7, -78.9, -82.5, -78.8, -82.4),
     latitude = c(35.8, 35.9, 36.0, 35.6, 36.0, 35.7),
     sampling_event_identifier = c(
       "S100", "S101", "S102", "S103", "S104", "S105"
     ),
+    observation_count = "1",
     protocol_type = c(
       "Traveling", "Stationary", "Traveling", "Stationary",
       "Traveling", "Stationary"
@@ -64,6 +66,7 @@ notebook_test_data <- function() {
     time_observations_started = observations$time_observations_started,
     year = observations$year,
     project_identifiers = observations$project_identifiers,
+    group_identifier = "",
     stringsAsFactors = FALSE
   )
 

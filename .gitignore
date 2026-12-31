@@ -14,3 +14,7 @@ ncba_config.[rR]
 .ipynb_checkpoints/
 .quarto/
 _freeze/
+
+# Local function-testing notebooks and fixtures
+/tests/
+/development/
