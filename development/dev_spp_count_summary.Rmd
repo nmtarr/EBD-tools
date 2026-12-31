@@ -6,66 +6,25 @@ output: word_document
 ---
 
 ```{r setup, include=FALSE, message=FALSE, warning=FALSE}
-# setwd("~/Code/NCBA/resources")
-if(!require(here)) install.packages(
-  "here", repos = "http://cran.us.r-project.org")
-source(here("resources", "ebd_tools.R"))
-
-knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
-knitr::opts_chunk$set(
-  echo = TRUE,
-  warning = FALSE,
-  message = FALSE)
+source("resources/ebd_tools.R")
 ```
 
 
-# Purpose
-This document details a function to summarize the number of species that have been reported within a block.  The summary is organized by breeding category.  Columns are generated for species count, percentage of all species reported thus far in the block, and percentage of species predicted to occur within the block.  This function expects output from the block_spp_lists function.
-
-
-# Function
+# Supply a local EBD download and prediction table for the selected block.
 ```{r}
-spp_count_summary
-```
-
-
-# Usage
-Designate a block of interest.
-```{r}
-block <- "35079H1SE"
-```
-
-Use block_spp_lists() to get lists of species lists for the blocks.  To summarize within a time period specify the start and end days as numbered days of the year and use the "within" option.  Records from between the start and end date will be used.
-```{r}
-spp_lists <- block_spp_lists(block = block, start_day = 70, end_day = 230,
-                             within = TRUE)
-```
-
-Get a list of predicted species for the block.  Use GAP and summer season.
-```{r}
-predicted <- block_predicted_spp(block = block, source = "GAP")
-predicted <- predicted$summer
-```
-
-Feed the lists of observed species and the predicted species into the function.  The result is for summer/breeding because the GAP predictions used were for summer, and the dates used for spp_lists correspond to summer/breeding.
-```{r}
-result <- spp_count_summary(observed_spp = spp_lists, predicted_spp = predicted)
-print(result)
-```
-
-
-# Speed
-Run the function several times to get descriptive statistics.
-```{r}
-# Run the function 10 times and record the runtime
-time <- c()
-for (i in 1:10) {
-  time1 <- proc.time()
-  spp_count_summary(observed_spp = spp_lists, predicted_spp = predicted)
-  t <- proc.time() - time1
-  time[i] <- t["elapsed"]
-}
-
-# Print the descriptive statistics
-print(summary(time))
+block <- "YOUR_ATLAS_BLOCK"
+spp_lists <- block_spp_lists(
+  block = block,
+  observations = "data/ebd.csv",
+  start_day = 70,
+  end_day = 230
+)
+predictions <- read.csv("data/predictions.csv", stringsAsFactors = FALSE)
+predicted <- block_predicted_spp(
+  block = block,
+  source = "GAP",
+  predictions = predictions
+)$summer
+result <- spp_count_summary(spp_lists, predicted)
+result
 ```

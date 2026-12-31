@@ -1,40 +1,22 @@
-# Edit these paths.
-blocks_path <- "//ncba_blocks.shp"
-config <- "~/s/ncba_config.R"
-setwd("~/Code/NCBA/resources")
-source("ebd_tools.R")
-setwd("~//Workspace/")
+# Summarize local checklist effort by atlas block.
 
-library(tidyverse)
-library(tmap)
-library(sf)
+source("resources/ebd_tools.R")
 
-# Read in NCBA block spatial data frame # Is this projection correct?????????????
-blocks_sf <- st_read(blocks_path) %>% st_transform(6542)
+checklists <- get_checklists(
+  sampling = "data/sampling-events.csv",
+  state = "North Carolina"
+) |> to_EBD_format()
+blocks <- get_blocks(sf::st_read("data/blocks.gpkg"), spatial = TRUE)
 
-# Get checklists data from the NCBA database.
-checklists_df <- get_all_checklists(config, drop_ncba_col=TRUE)
+checklist_counts <- checklists |>
+  dplyr::filter(!is.na(atlas_block)) |>
+  dplyr::distinct(atlas_block, sampling_event_identifier) |>
+  dplyr::count(atlas_block, name = "checklists")
 
-# !!!!!!!!!!!!!!!!! handle shared checklist duplication  # DEVELOP THIS !???????????
-# Figure out how to apply auk_unique()
-     
-# Convert checklists to simple features
-records_sf <- records_as_sf(checklists_df, kind="checklists", method="points")
+block_effort <- dplyr::left_join(blocks, checklist_counts, by = "atlas_block")
+block_effort$checklists[is.na(block_effort$checklists)] <- 0
 
-# Summarize checklists per block
-per.block <- checklists_per_block(checklists_df, blocks_sf, method="B")
-#per.block <- select(per.block, c(checklists, geometry))
-
-# Isolate priority blocks with fewer than 10 checklists
-high.priority <- per.block %>%
-  filter(priority == 1, checklists <= 10)
-
-# Make an interactive map
-tmap_mode("view")
-tm_shape(per.block) +
-  tm_fill(col = "checklists", palette = "Blues", style="fixed", alpha = .7,
-          breaks = c(0, 1, 50, 100, 1000, 2000, 10000), as.count = TRUE) +
-tm_shape(high.priority) + 
-  tm_fill(col = "checklists", style = "cat", palette=c("red","yellow")) +
-tm_borders()
-
+ggplot(block_effort) +
+  geom_sf(aes(fill = checklists), color = "white", linewidth = 0.1) +
+  scale_fill_viridis_c() +
+  theme_minimal()

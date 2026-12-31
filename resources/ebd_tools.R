@@ -1,71 +1,27 @@
-# Functions for working with eBird Basic Dataset (EBD) and related NCBA data.
+# Functions for working with eBird Basic Dataset (EBD) and local reference data.
 #
 # To access these functions from the repository root, run
 # source("resources/ebd_tools.R") in your R console, script, or R Markdown
 # document. The functions can then be called by their names.
 
-# this package loads the working directory from the R Studio Project
-# be sure to open in R Studio and create a project from the root
-if (!require(here)) install.packages(
-  "here", repos = "http://cran.us.r-project.org"
-)
-# alternatively, you can set the working directory explicitly
-# setwd("C:/Users/skanderson/OneDrive - State of North Carolina/@@ncba/ncba/Code/NCBA/resources")
-
-if (!require(auk)) install.packages(
-  "auk", repos = "http://cran.us.r-project.org"
-)
-if (!require(tmap)) install.packages(
-  "tmap", repos = "http://cran.us.r-project.org"
-)
-if (!require(tidyverse)) install.packages(
-  "tidyverse", repos = "http://cran.us.r-project.org"
-)
-
-# Load the config file
-source(here("resources",  "ncba_config.r"))
-
-# Set the working directory to the work_dir variable from the config file.
-#   This may not always work (rmarkdown).....
-# setwd(work_dir)
-
-
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
-connect_ncba_db <- function(database, collection){
-  # Connect to the NCBA MongoDB database
-  #
-  # Description:
-  # Returns a mongolite connection to the database for use in queries.  Username
-  # and password are retrieved from a config file containing variables that can
-  # retrieved from the working directory (default) or a user-specified location.
-  #
-  # Arguments:
-  # database -- the database (within MongoDB) to query, likely "ebd_management"
-  # collection -- collection name (e.g., "ebd")
-  #
-  # Example:
-  # conn <- connect_ncba_db(database = "ebd_mgmt", collection = "ebd")
-  # mongodata <- conn$find({})
-  library(mongolite)
-
-  # Database info
-  host <- "cluster0-shard-00-00.rzpx8.mongodb.net:27017"
-  uri <- sprintf(
-    paste0(
-      "mongodb://%s:%s@%s/%s?authSource=admin&",
-      "replicaSet=atlas-3olgg1-shard-0&readPreference=primary&ssl=true"
-    ),
-    ncba_db_user,
-    ncba_db_pass,
-    host,
-    database
+local({
+  required_packages <- c("tidyverse", "sf", "tmap")
+  missing_packages <- required_packages[
+    !vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)
+  ]
+  if (length(missing_packages) > 0) {
+    stop(
+      sprintf(
+        "Install the required R package(s) before sourcing this file: %s.",
+        paste(missing_packages, collapse = ", ")
+      ),
+      call. = FALSE
+    )
+  }
+  suppressPackageStartupMessages(
+    invisible(lapply(required_packages, library, character.only = TRUE))
   )
-
-  # Connect to a specific collection (table)
-  m <- mongo(collection = collection, db = database, url = uri)
-}
-
+})
 
 # -----------------------------------------------------------------------------
 # -----------------------------------------------------------------------------
@@ -102,119 +58,257 @@ filter_project_records <- function(df, project) {
 }
 
 
-# ------------------------------------------------------------------------------
-# ------------------------------------------------------------------------------
-get_blocks <- function(
-  spatial = FALSE,
-  fields = NULL,
-  priority_only = FALSE,
-  crs = 4326
-) {
-  # Returns a data frame of blocks with or without geometries
-  #
-  # Description:
-  #   Retrieves the blocks data set in a data frame or spatial data frame
-  #   (simple feature).  A subset of all available fields can be specified
-  #   to speed up the query.
-  #
-  # Arguments:
-  # spatial -- TRUE or FALSE whether to return a spatially enabled data frame
-  #     TRUE yields a data frame whereas FALSE returns a simple features data
-  #     frame.
-  # fields -- either NULL or a list of column names to include while excluding
-  #     all others.  On August 28, 2023, column names available were:
-  #   "AREA_SQMI"             "COUNTY"                "GEOM"
-  #   "ID_BLOCK"              "ID_BLOCK_CODE"         "ID_EBD_NAME"
-  #   "ID_NCBA_BLOCK"         "ID_OLD_ID"             "ID_S123_NOSPACES"
-  #   "ID_S123_SPACES"        "ID_WEB_BLOCKMAP"       "NW_X"
-  #   "NW_Y"                  "POSITION"              "PRIORITY"
-  #   "QUADID"                "QUAD_BLOCK"            "QUAD_NAME"
-  #   "REGION"                "SE_X"                  "SE_Y"
-  #   "SUBNAT2"               "TYPE"                  "ID_S123_NOSPACES_TEMP"
-  #   "ID_S123_SPACES_TEMP"   "GAP_SPP" (nested)      "EBD_SPP" (nested)
-  #   "ECOREGION"
-  #
-  #   crs -- code of the CRS that you want spatial output in.  Defaults to 4326.
-  library(sf)
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+read_ebd_input <- function(input, type = c("observations", "sampling")) {
+  type <- match.arg(type)
 
-  # Connect to the blocks collection (table)
-  connection_blocks <- connect_ncba_db(
-    database = "ebd_mgmt",
-    collection = "blocks"
+  if (is.data.frame(input)) {
+    records <- input
+  } else {
+    if (!is.character(input) || length(input) != 1L || is.na(input) ||
+        !file.exists(input)) {
+      stop("'input' must be a data frame or the path to an existing EBD file.",
+           call. = FALSE)
+    }
+    if (!requireNamespace("auk", quietly = TRUE)) {
+      stop("Install the 'auk' package to read EBD files.", call. = FALSE)
+    }
+
+    reader <- if (type == "observations") auk::read_ebd else auk::read_sampling
+    records <- reader(input)
+  }
+
+  names(records) <- tolower(names(records))
+  records
+}
+
+
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+filter_ebd_records <- function(records, species = NULL, observer = NULL,
+                               block = NULL, project = NULL, state = NULL,
+                               county = NULL, behaviors = NULL,
+                               start_date = NULL, end_date = NULL,
+                               boundary = NULL) {
+  filters <- list(
+    common_name = species,
+    observer_id = observer,
+    atlas_block = block,
+    state = state,
+    county = county,
+    behavior_code = behaviors
   )
 
-  # Set query string if priority_only is TRUE
-  if (priority_only) {
-    querystring <- '{"PRIORITY": "1"}'
-
-  } else {
-
-    querystring <- "{}"
+  for (field in names(filters)) {
+    value <- filters[[field]]
+    if (is.null(value)) {
+      next
+    }
+    if (!field %in% names(records)) {
+      stop(sprintf("Cannot filter by '%s': that column is missing.", field),
+           call. = FALSE)
+    }
+    records <- records[records[[field]] %in% value, , drop = FALSE]
   }
 
-  # Condition on whether fields were provided
-  if (is.null(fields) == TRUE) {
-    # Run query for data frame
-    blocks <- connection_blocks$find(querystring)
+  records <- filter_project_records(records, project)
 
-  } else {
+  if (!is.null(start_date) || !is.null(end_date)) {
+    if (!"observation_date" %in% names(records)) {
+      stop("Date filtering requires an 'observation_date' column.",
+           call. = FALSE)
+    }
+    parse_bound <- function(value, name) {
+      if (is.null(value)) {
+        return(NULL)
+      }
+      if (length(value) != 1L || is.na(value)) {
+        stop(sprintf("'%s' must be a single valid date.", name),
+             call. = FALSE)
+      }
+      parsed <- as.Date(value)
+      if (length(parsed) != 1L || is.na(parsed)) {
+        stop(sprintf("'%s' must be a single valid date.", name),
+             call. = FALSE)
+      }
+      parsed
+    }
+    start_date <- parse_bound(start_date, "start_date")
+    end_date <- parse_bound(end_date, "end_date")
+    observation_date <- as.Date(records$observation_date)
+    keep <- !is.na(observation_date)
+    if (!is.null(start_date)) {
+      keep <- keep & observation_date >= start_date
+    }
+    if (!is.null(end_date)) {
+      keep <- keep & observation_date <= end_date
+    }
+    records <- records[keep, , drop = FALSE]
+  }
 
-    # If spatial is true, add necessary fields to fields list
-    if (spatial == TRUE) {
-      fields <- c(fields, "SE_X", "SE_Y", "NW_X", "NW_Y")
+  if (!is.null(boundary)) {
+    if (!inherits(boundary, "sf")) {
+      stop("'boundary' must be an sf object.", call. = FALSE)
+    }
+    coordinate_fields <- c("longitude", "latitude")
+    if (!all(coordinate_fields %in% names(records))) {
+      stop("Spatial filtering requires 'longitude' and 'latitude' columns.",
+           call. = FALSE)
     }
 
-    # Convert the list of field names to a mongolite filter string
-    fields_string <- paste0('{', paste0('"', fields, '" : true',
-                                        collapse = ', '), '}')
-
-    # Run query for data frame
-    blocks <- connection_blocks$find(
-      querystring,
-      fields = fields_string
+    valid <- which(!is.na(records$longitude) & !is.na(records$latitude))
+    keep <- rep(FALSE, nrow(records))
+    if (length(valid) > 0) {
+      points <- sf::st_as_sf(
+        records[valid, , drop = FALSE],
+        coords = coordinate_fields,
+        crs = 4326,
+        remove = FALSE
       )
-  }
-
-  # Spatial - get a simple features data frame
-  if (spatial == TRUE) {
-    # Make a column with Well-known Text from SE_X and SE_Y etc.
-    blocks$wkt <- paste0("POLYGON((", blocks$SE_X, " ", blocks$SE_Y, ", ",
-                         blocks$SE_X, " ", blocks$NW_Y, ", ", blocks$NW_X, " ",
-                         blocks$NW_Y, ", ", blocks$NW_X, " ", blocks$SE_Y, ", ",
-                         blocks$SE_X, " ", blocks$SE_Y, "))")
-
-    # Use the st_as_sf function to create a simple features data frame
-    blocks_sf <- st_as_sf(blocks, wkt = "wkt", crs = 4326)
-
-    # Transform coordinate reference system
-    if (crs != 4326) {
-      blocks_sf <- st_transform(blocks_sf, crs)
+      boundary <- sf::st_transform(boundary, sf::st_crs(points))
+      keep[valid] <- lengths(sf::st_intersects(points, boundary)) > 0
     }
-
-    return(blocks_sf)
-
-  } else {
-
-    return(blocks)
+    records <- records[keep, , drop = FALSE]
   }
+
+  records
+}
+
+
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+select_ebd_fields <- function(records, fields) {
+  if (is.null(fields)) {
+    return(records)
+  }
+
+  fields <- tolower(fields)
+  missing <- setdiff(fields, names(records))
+  if (length(missing) > 0) {
+    stop(sprintf("Requested field(s) not found: %s.",
+                 paste(missing, collapse = ", ")),
+         call. = FALSE)
+  }
+  records[, fields, drop = FALSE]
+}
+
+
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+normalize_prediction_data <- function(predictions) {
+  if (!is.data.frame(predictions)) {
+    stop("'predictions' must be a data frame.", call. = FALSE)
+  }
+  names(predictions) <- tolower(names(predictions))
+  if (!"atlas_block" %in% names(predictions)) {
+    block_field <- intersect(c("id_block_code", "block_code"), names(predictions))
+    if (length(block_field) > 0) {
+      predictions$atlas_block <- predictions[[block_field[[1]]]]
+    }
+  }
+  if (!"species" %in% names(predictions) &&
+      "common_name" %in% names(predictions)) {
+    predictions$species <- predictions$common_name
+  }
+  required <- c("atlas_block", "species", "source", "season")
+  missing <- setdiff(required, names(predictions))
+  if (length(missing) > 0) {
+    stop(sprintf("'predictions' must include: %s.",
+                 paste(required, collapse = ", ")),
+         call. = FALSE)
+  }
+  predictions$atlas_block <- as.character(predictions$atlas_block)
+  predictions$source <- tolower(predictions$source)
+  predictions$season <- tolower(predictions$season)
+  if (!"present" %in% names(predictions)) {
+    predictions$present <- TRUE
+  } else {
+    present <- tolower(as.character(predictions$present))
+    invalid <- !is.na(present) & !present %in% c("true", "false", "1", "0")
+    if (any(invalid)) {
+      stop("'present' values must be TRUE, FALSE, 1, or 0.",
+           call. = FALSE)
+    }
+    predictions$present <- present %in% c("true", "1")
+  }
+  predictions
+}
+
+
+# ------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+get_blocks <- function(blocks, spatial = FALSE, fields = NULL,
+                       priority_only = FALSE, crs = 4326) {
+  if (!is.data.frame(blocks)) {
+    stop("'blocks' must be a data frame or sf object.", call. = FALSE)
+  }
+
+  geometry_field <- if (inherits(blocks, "sf")) attr(blocks, "sf_column") else NULL
+  names(blocks) <- tolower(names(blocks))
+  if (!is.null(geometry_field)) {
+    geometry_field <- tolower(geometry_field)
+    attr(blocks, "sf_column") <- geometry_field
+  }
+  if (!is.null(fields)) {
+    fields <- tolower(fields)
+  }
+  if (!"atlas_block" %in% names(blocks)) {
+    block_id_field <- intersect(
+      c("id_block_code", "id_ebd_name", "block_code"),
+      names(blocks)
+    )
+    if (length(block_id_field) > 0) {
+      blocks$atlas_block <- blocks[[block_id_field[[1]]]]
+    }
+  }
+  if ("atlas_block" %in% names(blocks)) {
+    blocks$atlas_block <- as.character(blocks$atlas_block)
+  }
+
+  priority_field <- intersect(c("priority", "PRIORITY"), names(blocks))
+  if (priority_only) {
+    if (length(priority_field) == 0) {
+      stop("Priority filtering requires a 'priority' column.",
+           call. = FALSE)
+    }
+    blocks <- blocks[blocks[[priority_field[[1]]]] %in% c(1, "1", TRUE), ,
+                     drop = FALSE]
+  }
+
+  if (!is.null(fields)) {
+    requested <- fields
+    if (!is.null(geometry_field)) {
+      requested <- union(requested, geometry_field)
+    }
+    missing <- setdiff(requested, names(blocks))
+    if (length(missing) > 0) {
+      stop(sprintf("Requested block field(s) not found: %s.",
+                   paste(missing, collapse = ", ")),
+           call. = FALSE)
+    }
+    blocks <- blocks[, requested, drop = FALSE]
+  }
+
+  if (spatial && !inherits(blocks, "sf")) {
+    stop("Spatial output requires 'blocks' to be an sf object.",
+         call. = FALSE)
+  }
+  if (inherits(blocks, "sf")) {
+    if (spatial) {
+      blocks <- sf::st_transform(blocks, crs)
+    } else {
+      blocks <- sf::st_drop_geometry(blocks)
+    }
+  }
+
+  blocks
 }
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
 to_EBD_format <- function(dataframe, drop = FALSE) {
-  # Reformat columns to match that of the EBD
-  #
-  # Description:
-  # Change the column names of a data frame retrieved from the NCBA Atlas Cache
-  #   database to the format of tables retrieved from the eBird EBD.  Also
-  #   assign data types of columns to match those of EBD as read in by the auk
-  #   package.  This functions first assesses whether a data frame has the EBD
-  #   format.  If not, it then reformats the data frame to match the EBD.  It
-  #   then checks again for compliance before returning output.
-  #
-  # Arguments:
-  # dataframe -- a data frame retrieved from the NCBA Atlas Cache.
-  # drop -- TRUE or FALSE whether to drop columns not present in the EBD.
+  # Normalize EBD column names and common field types.
 
   # Column capitalization ------------------------------------------------------
   names(dataframe) <- str_to_lower(names(dataframe))
@@ -237,108 +331,41 @@ to_EBD_format <- function(dataframe, drop = FALSE) {
     dataframe$project_code <- dataframe$project_identifiers
   }
 
-  # Column exclusion (dropping) ------------------------------------------------
-  # Some names are in the EBD but not the example data set from auk, add them.
   EBD_names <- EBD_fields(case = "lower")
 
-  # Drop extra field
   if (drop == TRUE) {
     dataframe <- dataframe %>% select(any_of(EBD_names))
   }
 
-  # Data types -----------------------------------------------------------------
-  # Transform the data types of the columns in records that are also in EBD and
-  #   have different data types.  However, this statement depends on whether the
-  #   dataframe is for observations or checklists
-  if ("observation_count" %in% names(dataframe)) {
-    df2 <- transform(dataframe, bcr_code = as.integer(bcr_code),
-                     duration_minutes = as.integer(duration_minutes),
-                     effort_area_ha = as.numeric(effort_area_ha),
-                     all_species_reported = as.logical(all_species_reported),
-                     exotic_code = as.character(exotic_code),
-                     observation_date = as.Date(observation_date),
-                     observation_count = as.character(observation_count),
-                     has_media = as.logical(has_media),
-                     taxonomic_order = as.numeric(taxonomic_order),
-                     approved = as.logical(approved),
-                     reviewed = as.logical(reviewed)
-    )
-  } else {
-    df2 <- transform(dataframe, bcr_code = as.integer(bcr_code),
-                     duration_minutes = as.integer(duration_minutes),
-                     effort_area_ha = as.numeric(effort_area_ha),
-                     all_species_reported = as.logical(all_species_reported),
-                     exotic_code = as.character(exotic_code),
-                     observation_date = as.Date(observation_date)
-    )
+  conversions <- list(
+    bcr_code = as.integer,
+    duration_minutes = as.integer,
+    effort_area_ha = as.numeric,
+    all_species_reported = as.logical,
+    exotic_code = as.character,
+    observation_date = as.Date,
+    observation_count = as.character,
+    has_media = as.logical,
+    taxonomic_order = as.numeric,
+    approved = as.logical,
+    reviewed = as.logical
+  )
+  for (field in intersect(names(conversions), names(dataframe))) {
+    dataframe[[field]] <- conversions[[field]](dataframe[[field]])
   }
 
-  # Drop some problematic fields from AtlasCache
-  df2 <- select(df2, ! any_of(c("x_id", "geom")))
-  return(df2)
+  dataframe
 }
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-ncba_unique <- function (x, group_id = "group_identifier",
-                         checklist_id = "sampling_event_identifier",
-                         species_id = "scientific_name",
-                         observer_id = "observer_id",
-                         checklists_only = FALSE) {
-  # Drops duplicate checklist records that result from group checklists.
-  #
-  # Copied from the auk package.
-  assertthat::assert_that(is.data.frame(x), assertthat::is.flag(checklists_only),
-                          assertthat::is.string(group_id), group_id %in% names(x),
-                          assertthat::is.string(checklist_id), checklist_id %in%
-                            names(x), assertthat::is.string(species_id), checklists_only ||
-                            species_id %in% names(x), assertthat::is.string(observer_id),
-                          observer_id %in% names(x), is.character(x[[group_id]]),
-                          is.character(x[[checklist_id]]), is.character(x[[observer_id]]),
-                          checklists_only || is.character(x[[species_id]]))
-  if (isTRUE(attr(x, "unique"))) {
-    return(x)
-  }
-  x[[group_id]][x[[group_id]] == ""] <- NA_integer_
-  grouped <- !is.na(x[[group_id]])
-  x_grouped <- x[grouped, ]
-  x_grouped <- x_grouped[order(x_grouped[[checklist_id]]),
-  ]
-  if (checklists_only) {
-    cols <- group_id
-  }
-  else {
-    cols <- c(species_id, group_id)
-  }
-  ids <- dplyr::select(x_grouped, dplyr::one_of(c(cols, checklist_id,
-                                                  observer_id)))
-  ids <- dplyr::group_by_at(ids, cols)
-  ids <- dplyr::arrange_at(ids, checklist_id)
-  ids <- dplyr::summarize(ids, .cid = paste(.data[[checklist_id]],
-                                            collapse = ","), .oid = paste(.data[[observer_id]], collapse = ","))
-  ids <- dplyr::ungroup(ids)
-  x_grouped <- dplyr::inner_join(x_grouped, ids, by = cols)
-  x_grouped[[checklist_id]] <- x_grouped$.cid
-  x_grouped[[observer_id]] <- x_grouped$.oid
-  x_grouped$.cid <- NULL
-  x_grouped$.oid <- NULL
-  x_grouped <- x_grouped[!duplicated(x_grouped[, cols]), ]
-  x$checklist_id <- x[[checklist_id]]
-  x_grouped$checklist_id <- x_grouped[[group_id]]
-  x <- rbind(x[!grouped, ], x_grouped)
-  x <- dplyr::select(x, .data$checklist_id, dplyr::everything())
-  attr(x, "unique") <- TRUE
-  dplyr::as_tibble(x)
-}
-
-# ------------------------------------------------------------------------------
-# ------------------------------------------------------------------------------
-block_spp_lists <- function(block, start_day = 1, end_day = 365, within = TRUE) {
+block_spp_lists <- function(block, observations, start_day = 1, end_day = 365,
+                            within = TRUE) {
   # Generates a list of species lists by breeding category for a specified block.
   #
   # Description:
-  # ALL observations are pulled from the Atlas Cache for the specified block and
-  #   species lists are generated by breeding category.  Any reported species is
+  # Observations are filtered from a local EBD input for the specified block.
+  # Any reported species is
   #   considered "observed" regardless of whether a breeding code was submitted
   #   for the species. Results can be restricted to within a period of the year
   #   (e.g., season) by using the start_day and end_day arguments to set the
@@ -359,7 +386,11 @@ block_spp_lists <- function(block, start_day = 1, end_day = 365, within = TRUE) 
   #   within == FALSE).
 
   # Get all the observations from the block
-  observations <- get_observations(block = block, project = NULL) %>%
+  observations <- get_observations(
+    observations = observations,
+    block = block,
+    project = NULL
+  ) %>%
     to_EBD_format()
 
   # Filter on day period
@@ -429,11 +460,17 @@ block_spp_lists <- function(block, start_day = 1, end_day = 365, within = TRUE) 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
 summarize_duration <- function(
-  block,
-  summarize_by,
-  start_day,
-  end_day,
-  within
+  sampling,
+  summarize_by = c("year", "month", "year-month"),
+  block = NULL,
+  start_day = 1,
+  end_day = 366,
+  within = TRUE,
+  state = NULL,
+  county = NULL,
+  start_date = NULL,
+  end_date = NULL,
+  boundary = NULL
 ) {
   # Returns a data frame that summarizes hours of effort within a block
   #
@@ -449,7 +486,8 @@ summarize_duration <- function(
   #   breeders by keeping records before the start day or after the end day.
   #
   # Arguments:
-  # block -- an eBird block ID code.
+  # sampling -- local Sampling Event Dataset path or data frame.
+  # block -- optional atlas block ID code.
   # summarize_by -- time period to summarize by: "year", "month", or "year-month"
   # start_day -- a numbered day of the year for the start of a period.  Can be
   #   obtained with yday().
@@ -458,143 +496,128 @@ summarize_duration <- function(
   #   period.  TRUE keeps records within the period and FALSE keeps records
   #   from outside of the period.
 
-  # Get all the checklists from the block
-  fields <- c("checklist_id", "year", "month", "ncba_nocturnal", "duration_minutes",
-              "observation_date", "atlas_block", "sampling_event_identifier")
+  summarize_by <- match.arg(summarize_by)
+  checklists <- get_checklists(
+    sampling,
+    block = block,
+    state = state,
+    county = county,
+    start_date = start_date,
+    end_date = end_date,
+    boundary = boundary
+  ) %>%
+    to_EBD_format()
 
-  checklists <- get_checklists(block = block, EBD_fields_only = FALSE) %>%
-    to_EBD_format() %>%
-    auk_unique(checklists_only = TRUE)
-
-  if (within == TRUE) {
-    # Filter within period
-    checklists <- checklists %>%
-      filter(yday(observation_date) >= start_day & yday(observation_date) <= end_day)
+  if (!all(c("observation_date", "duration_minutes") %in% names(checklists))) {
+    stop("Sampling data must include observation_date and duration_minutes.",
+         call. = FALSE)
   }
-
-  if (within == FALSE) {
-    # Filter outside period
-    checklists.W <- checklists %>%
-      filter(yday(observation_date) < start_day | yday(observation_date) > end_day)
+  checklists$observation_date <- as.Date(checklists$observation_date)
+  day_of_year <- lubridate::yday(checklists$observation_date)
+  in_period <- if (start_day <= end_day) {
+    day_of_year >= start_day & day_of_year <= end_day
+  } else {
+    day_of_year >= start_day | day_of_year <= end_day
   }
+  keep <- !is.na(in_period) & (if (within) in_period else !in_period)
+  checklists <- checklists[keep, , drop = FALSE]
+  checklists$year <- lubridate::year(checklists$observation_date)
+  checklists$month <- lubridate::month(checklists$observation_date)
+  checklists$effort_hours <- as.numeric(checklists$duration_minutes) / 60
 
-  if (summarize_by == "year") {
-    # Summarize
-    summary <- checklists %>%
-      select(c("year", "ncba_nocturnal", "duration_minutes")) %>%
-      group_by(year, ncba_nocturnal) %>%
-      summarize(total_hrs = sum(duration_minutes)/60) %>%
-      pivot_wider(names_from = ncba_nocturnal, values_from = total_hrs) %>%
-      replace_na(list("1" = 0)) %>%
-      mutate_if(is.numeric, ~round(., 1))
+  grouping <- switch(
+    summarize_by,
+    year = "year",
+    month = "month",
+    `year-month` = c("year", "month")
+  )
 
-    # Rename columns
-    names(summary) <- c("year", "diurnal_hours", "nocturnal_hours")
-  }
+  summary <- checklists %>%
+    group_by(across(all_of(grouping))) %>%
+    summarize(total_hours = sum(effort_hours, na.rm = TRUE),
+              .groups = "drop")
 
-  if (summarize_by == "month") {
-    # Summarize
-    summary <- checklists %>%
-      select(c("month", "ncba_nocturnal", "duration_minutes")) %>%
-      group_by(month, ncba_nocturnal) %>%
-      summarize(total_hrs = sum(duration_minutes)/60) %>%
-      pivot_wider(names_from = ncba_nocturnal, values_from = total_hrs) %>%
-      replace_na(list("1" = 0)) %>%
-      mutate_if(is.numeric, ~round(., 1))
-
-    # Replace month number with abb
+  summary <- summary %>%
+    mutate(across(where(is.numeric), ~round(.x, 1)))
+  if ("month" %in% names(summary)) {
     summary$month <- month.abb[summary$month]
-
-    # Rename columns
-    names(summary) <- c("month", "diurnal_hours", "nocturnal_hours")
   }
-
-  if (summarize_by == "year-month") {
-    # Summarize
-    summary <- checklists %>%
-      select(c("year", "month", "ncba_nocturnal", "duration_minutes")) %>%
-      group_by(year, month, ncba_nocturnal) %>%
-      summarize(total_hrs = sum(duration_minutes)/60) %>%
-      pivot_wider(names_from = ncba_nocturnal, values_from = total_hrs) %>%
-      replace_na(list("1" = 0)) %>%
-      mutate_if(is.numeric, ~round(., 1))
-
-    # Replace month number with abb
-    summary$month <- month.abb[summary$month]
-
-    # Rename columns
-    names(summary) <- c("year", "month", "diurnal_hours", "nocturnal_hours")
-  }
-
-  return(summary)
+  summary
 }
 
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-get_breeding_dates <- function(species, day_year = FALSE){
-  # Gets the start and end day of year for breeding from the Atlas Cache.
-  #
-  # Description:
-  # Returns a list of start and end days of year for breeding.
-  #
-  # Arguments:
-  # species -- common name of the species
-
-  # Connect to the blocks collection (table)
-  connection <- connect_ncba_db(database = "ebd_mgmt",
-                                collection = "safe_dates")
-
-  # Define query
-  query <- str_interp('{"COMMON_NAME" : "${species}"}')
-
-  # Run query for data frame
-  df <- connection$find(query = query)
-
-  result <- c(format(ymd(df[["B_SAFE_START_DATE"]]), "%m-%d"),
-              format(ymd(df[["B_SAFE_END_DATE"]]), "%m-%d"))
-
-  # Convert to day of year
-  if (day_year == TRUE) {
-    result <- c(ymd(df[["B_SAFE_START_DATE"]]),
-                ymd(df[["B_SAFE_END_DATE"]]))
-    result <- yday(result)
+get_breeding_dates <- function(species, breeding_dates, day_year = FALSE,
+                               year = 2023) {
+  if (!is.data.frame(breeding_dates)) {
+    stop("'breeding_dates' must be a data frame.", call. = FALSE)
+  }
+  names(breeding_dates) <- tolower(names(breeding_dates))
+  required <- c("species", "start_date", "end_date")
+  missing <- setdiff(required, names(breeding_dates))
+  if (length(missing) > 0) {
+    stop(sprintf("'breeding_dates' must include: %s.",
+                 paste(required, collapse = ", ")),
+         call. = FALSE)
   }
 
-  return(result)
+  rows <- breeding_dates[breeding_dates$species == species, , drop = FALSE]
+  if (nrow(rows) == 0) {
+    stop(sprintf("No breeding-date row found for '%s'.", species),
+         call. = FALSE)
+  }
+  if (nrow(rows) > 1) {
+    stop(sprintf("More than one breeding-date row found for '%s'.", species),
+         call. = FALSE)
+  }
+
+  parse_date <- function(value) {
+    if (length(value) != 1L || is.na(value)) {
+      return(as.Date(NA))
+    }
+    value <- as.character(value)
+    if (grepl("^\\d{2}-\\d{2}$", value)) {
+      value <- paste(year, value, sep = "-")
+    }
+    as.Date(value)
+  }
+  dates <- as.Date(c(parse_date(rows$start_date),
+                     parse_date(rows$end_date)), origin = "1970-01-01")
+  if (anyNA(dates)) {
+    stop(sprintf("Invalid breeding dates for '%s'.", species),
+         call. = FALSE)
+  }
+
+  if (day_year) {
+    return(lubridate::yday(dates))
+  }
+  format(dates, "%m-%d")
 }
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-highest_category <- function(species, dataframe = NULL) {
+highest_category <- function(species, observations, blocks) {
   # Returns a data frame of the highest breeding code reported in each block
   #   with geometries.
   #
   # Description:
   # Creates a data frame with one row for every atlas block that contains the
-  #   highest breeding category reported (C4, C3, C2, or C1). If dataframe is
-  #   set to NULL, then the get_observations() and to_EBD_format() functions
-  #   are used to acquire a data frame of all NCBA observations for the species
-  #   from the Atlas Cache.  The output of this function is a simple features
-  #   data frame that can be used in maps or table applications.
+  #   highest breeding category reported (C4, C3, C2, or C1). Observations and
+  #   block geometries are supplied by the caller.
   #
   # Arguments:
   # species -- the common name of the species of interest.
-  # dataframe -- the name of a data frame to use as input.  NULL prompts the use
-  #   of get_observations() to access a data frame from the Atlas Cache.
-  #
-  #
-  if (is.null(dataframe) == TRUE) {
-    obs <- get_observations(species = species) %>%
-      to_EBD_format()
-  } else {
-    obs <- dataframe
-  }
+  # observations -- local EBD path or data frame.
+  # blocks -- local block boundary data frame or sf object.
+
+  obs <- get_observations(observations, species = species) %>%
+    to_EBD_format()
 
   # Make the breeding_category values a factor to set a rank.  First, check that
   #   the column is present.
   if ("breeding_category" %in% names(obs)) {
-    obs$breeding_category <- factor(obs$breeding_categor,
+    obs$breeding_category <- factor(obs$breeding_category,
                                     levels = c("C4", "C3", "C2", "C1"))
 
     # Use summarise to pull out the records with the highest code
@@ -605,31 +628,31 @@ highest_category <- function(species, dataframe = NULL) {
       summarise(highest_category = first(breeding_category))
 
     # Get a blocks data frame
-    fields <- c("ID_BLOCK_CODE", "ID_EBD_NAME", "PRIORITY")
-    blocks_sf <- get_blocks(spatial = TRUE, fields = fields)
+    blocks_sf <- get_blocks(blocks, spatial = TRUE)
 
     # Join to add NA rows and block geometries.
     highest_sf <- left_join(blocks_sf, highest,
-                            by = join_by("ID_BLOCK_CODE" == "atlas_block"))
+                            by = "atlas_block")
 
     return(highest_sf)
 
   } else {
-    print("The provided data frame does not contain a breeding_category column.")
+    stop("Observations must include a 'breeding_category' column.",
+         call. = FALSE)
   }
 }
 
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-calculate_breeding_dates <- function(species, basis, quantiles, year = 2023,
+calculate_breeding_dates <- function(species, observations, blocks, basis,
+                                     quantiles, year = 2023,
                                      year_day = FALSE){
   # Calculates start and end day of year for breeding in North Carolina.
   #
   # Description:
-  # Returns a nested list of start and end day of year for breeding based upon NCBA
-  #   data.  Provides dates for each ecoregion and statewide.  The basis for
-  #   determining dates can be controlled with the parameters.
+  # Returns breeding date bounds by ecoregion and statewide using local
+  #   observations and a block reference table with ecoregion assignments.
   #
   # Notes:
   # The nature of the calculations with dates creates things that users
@@ -644,6 +667,8 @@ calculate_breeding_dates <- function(species, basis, quantiles, year = 2023,
   #
   # Arguments:
   # species -- common name of the species.
+  # observations -- local EBD path or data frame.
+  # blocks -- local block reference data with atlas_block and ecoregion columns.
   # basis -- the types of breeding categories to bass calculations upon as a
   #   vector.  For example, c("confirmed", "probable", "possible").
   # quantiles -- vector of lower and upper quantiles to use as the bounds.  For
@@ -655,33 +680,33 @@ calculate_breeding_dates <- function(species, basis, quantiles, year = 2023,
   library(lubridate)
 
   # GET DATA
-  # Observations of the species
-  obs <- get_observations(species = species, project = "EBIRD_ATL_NC",
-                          EBD_fields_only = FALSE)
+  obs <- get_observations(observations, species = species)
 
   # Format columns to the standard analysis format (ebd format)
-  obs2 <- to_EBD_format(obs, drop=FALSE)
+  obs2 <- to_EBD_format(obs)
 
-  # Get the blocks data frame
-  fields <- c("ID_BLOCK", "ID_EBD_NAME", "ECOREGION")
-  blocks <- get_blocks(spatial = FALSE, fields = fields)
+  blocks <- get_blocks(blocks)
+  if (!all(c("atlas_block", "ecoregion") %in% names(blocks))) {
+    stop("Block reference data must include atlas_block and ecoregion.",
+         call. = FALSE)
+  }
 
   # GAIN ECOREGION COLUMN
   # Join the records to the blocks data frame to gain the ecoregion column
-  obs3 <- left_join(obs2, blocks, by = c("ncba_block" = "ID_EBD_NAME")) %>%
-    filter(is.na(ECOREGION) == FALSE)
+  obs3 <- left_join(obs2, blocks, by = "atlas_block") %>%
+    filter(!is.na(ecoregion))
 
   # Replace abbreviations
-  obs3$ECOREGION[obs3$ECOREGION == "CP"] <- "Coastal Plain"
-  obs3$ECOREGION[obs3$ECOREGION == "P"] <- "Piedmont"
-  obs3$ECOREGION[obs3$ECOREGION == "M"] <- "Mountains"
+  obs3$ecoregion[obs3$ecoregion == "CP"] <- "Coastal Plain"
+  obs3$ecoregion[obs3$ecoregion == "P"] <- "Piedmont"
+  obs3$ecoregion[obs3$ecoregion == "M"] <- "Mountains"
 
   # WRANGLE BREEDING CODES
   # replace breeding code entries "" with NULL
   obs3["breeding_code"][obs3["breeding_code"] == ""] <- "NULL"
 
   # remove white space from evidence codes
-  obs3$breeding_code <- trimws(obs3$breeding_code)
+  obs3$breeding_code <- trimws(as.character(obs3$breeding_code))
 
   # lump evidence codes to broad categories
   lump <- breeding_codes(lumped = TRUE)
@@ -692,6 +717,10 @@ calculate_breeding_dates <- function(species, basis, quantiles, year = 2023,
 
   # drop records with breeding categories not in basis
   records <- filter(obs3, breeding_code %in% basis)
+  if (nrow(records) == 0) {
+    stop("No observations match the requested species and breeding categories.",
+         call. = FALSE)
+  }
 
   # GET DATES
   # Make a column with date as day of year
@@ -719,15 +748,15 @@ calculate_breeding_dates <- function(species, basis, quantiles, year = 2023,
   S <- list("statewide" = get_bounds(records))
 
   # Get coastal Plain dates
-  records.cp <- filter(records, ECOREGION == "Coastal Plain")
+  records.cp <- filter(records, ecoregion == "Coastal Plain")
   CP <- list("coastal_Plain" = get_bounds(records.cp))
 
   # Get piedmont dates
-  records.p <- filter(records, ECOREGION == "Piedmont")
+  records.p <- filter(records, ecoregion == "Piedmont")
   P <- list("piedmont" = get_bounds(records.p))
 
   # Get mountains dates
-  records.m <- filter(records, ECOREGION == "Mountains")
+  records.m <- filter(records, ecoregion == "Mountains")
   M <- list("mountains" = get_bounds(records.m))
 
   # Combine lists
@@ -739,7 +768,7 @@ calculate_breeding_dates <- function(species, basis, quantiles, year = 2023,
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-breeding_map <- function(species) {
+breeding_map <- function(species, observations) {
   # Makes an interactive map of records color coded by breeding category
   #
   # Description:
@@ -749,11 +778,12 @@ breeding_map <- function(species) {
   #
   # Arguments:
   # species -- common name
+  # observations -- local EBD path or data frame.
 
   # Get the records
-  records <- get_observations(species = species, EBD_fields_only = FALSE) %>%
+  records <- get_observations(observations, species = species) %>%
     to_EBD_format() %>%
-    auk_unique()
+    auk::auk_unique()
 
   # Make spatial data frames of all records
   records_sf <- records_as_sf(records, kind = "observations", method = "points") %>%
@@ -787,7 +817,8 @@ breeding_boxplot <- function(species, data, type = "interactive",
                              pallet = "Paired", omit_codes = NULL,
                              lump = NULL, drop=TRUE, cex.x.axis = 0.9,
                              cex.y.axis = 0.8, subtitle = NULL,
-                             x_axis = c("data", "calendar_year")) {
+                             x_axis = c("data", "calendar_year"),
+                             blocks = NULL) {
   # Produces a boxplot of breeding codes over calendar day.
   #
   # Description:
@@ -796,7 +827,8 @@ breeding_boxplot <- function(species, data, type = "interactive",
   #
   # Arguments:
   # species -- common name of the species.
-  # data -- data frame of ebird or NCBA data
+  # data -- local EBD path or data frame.
+  # blocks -- optional local block reference data used by ecoregional plots.
   # type -- whether to create an interactive plot that supports opening
   #   checklist URLs by clicking on data points in the figure, a non-interactive
   #   plot with data from the entire state, or a plot separated out by
@@ -1055,22 +1087,26 @@ breeding_boxplot <- function(species, data, type = "interactive",
 
   # Ecoregional -----------------------------------------------------------------
   if (type == "ecoregional") {
-    # Get the blocks data frame
-    fields <- c("ID_BLOCK", "ID_EBD_NAME", "ECOREGION", "COUNTY", "ID_WEB_BLOCKMAP")
-    blocks <- get_blocks(spatial = FALSE, fields = fields,
-                         crs = 4326)
+    if (is.null(blocks)) {
+      stop("Ecoregional plots require local block reference data.",
+           call. = FALSE)
+    }
+    blocks <- get_blocks(
+      blocks,
+      fields = c("atlas_block", "ecoregion", "county", "id_web_blockmap")
+    )
 
     # Join the records to the blocks data frame to gain the ecoregion column
-    records2 <- left_join(ebird, blocks, by = c("ncba_block" = "ID_EBD_NAME")) %>%
-      filter(is.na(ECOREGION) == FALSE)
+    records2 <- left_join(ebird, blocks, by = "atlas_block") %>%
+      filter(!is.na(ecoregion))
 
     # Replace abbreviations
-    records2$ECOREGION[records2$ECOREGION == "CP"] <- "Coastal Plain"
-    records2$ECOREGION[records2$ECOREGION == "P"] <- "Piedmont"
-    records2$ECOREGION[records2$ECOREGION == "M"] <- "Mountains"
+    records2$ecoregion[records2$ecoregion == "CP"] <- "Coastal Plain"
+    records2$ecoregion[records2$ecoregion == "P"] <- "Piedmont"
+    records2$ecoregion[records2$ecoregion == "M"] <- "Mountains"
 
     # Get the values in desired order via making a factor
-    records2$ECOREGION <- factor(records2$ECOREGION,
+    records2$ecoregion <- factor(records2$ecoregion,
                                  levels = c("Coastal Plain", "Piedmont",
                                             "Mountains"))
 
@@ -1086,7 +1122,7 @@ breeding_boxplot <- function(species, data, type = "interactive",
         date_labels = if (x_axis == "calendar_year") "%b %d" else NULL,
         expand = if (x_axis == "calendar_year") c(0, 0) else waiver()
       ) +
-      facet_wrap(~ ECOREGION, nrow=3) +
+      facet_wrap(~ ecoregion, nrow=3) +
       labs(y="Breeding Code", x="Calendar Day", title = species)
     plot(result)
   }
@@ -1172,650 +1208,86 @@ map_records <- function(records, popup.vars = c("URL"), title) {
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-get_checklists <- function(database = "AtlasCache", EBD_fields_only = TRUE,
-                           project = "EBIRD_ATL_NC", fields = NULL,
-                           observer = NULL, block = NULL){
-  # Get a data frame of checklists from the AtlasCache.  Use get_observations()
-  #   instead if you want species observation records.
-  #
-  # Description:
-  # This function enables the retrieval of checklist records from the AtlasCache
-  #   or the EBD.  It offers options to restrict records to those with a
-  #   particular project id, block id, or observer id.  Additionally, one can
-  #   specify a subset of fields to return or drop non-EBD fields.  to apply the
-  #   to_EBD_format() function to the result of an AtlasCache query, set the
-  #   EBD_format variable to TRUE.
-  #
-  #
-  # Arguments:
-  # database -- either "EBD" for a downloaded eBird database or "AtlasCache" for
-  #   the NCBA mongodb.
-  # EBD_fields_only -- whether to include non-EBD, Atlas Cache fields in the output
-  #   data frame. TRUE or FALSE and defaults to FALSE. This argument is set to
-  #   FALSE if the fields argument in not NULL. When database is set to EBD,
-  #   this parameter is obsolete.
-  # project -- a project name to filter on.  Default is "EBIRD_ATL_NC".  Setting
-  #   to NULL will pull records from all projects.
-  # fields -- a list of fields to return, excluding those not listed.  This
-  #   parameter offers no speed benefit with EBD sampling datasets.
-  # observer -- an observer id to filter based on. For example, "obs421398"
-  # block -- a block id to filter based on. For example, "34080G3NW"
-  #
-  # Notes:
-  # - Data frame output when setting database to "AtlasCache" may require
-  #     additional wrangling with the to_EBD_format function before subsequent
-  #     functions can be used.
-
-  library(tidyverse)
-  library(auk)
-
-  # Set the working directory
-  # if (is.null(work_dir) == FALSE) {
-  #   setwd(work_dir)
-  # }
-
-  # If a list of fields is provided, set EBD_fields_only to FALSE
-  if (is.null(fields) == FALSE) {
-    EBD_fields_only = FALSE
-  }
-
-  if (database == "AtlasCache") {
-    # Connect to the NCBA database
-    connection <- connect_ncba_db("ebd_mgmt", "ncba_functions_ebd_view")
-
-    # Define query sequentially. Project filtering is done after retrieval
-    # because EBD v1.16 replaces PROJECT_CODE with project name/identifier lists.
-    query <- '{}'
-
-    # Next, address observer
-    if (is.null(observer) == FALSE) {
-      # Avoid a leading comma
-      if (query == '{}') {
-        new_end <- str_interp('"OBSERVER_ID" : "${observer}"}')
-      } else {
-        new_end <- str_interp(', "OBSERVER_ID" : "${observer}"}')
-      }
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-      } else {
-      query <- query
-    }
-
-    # Next, address block id
-    if (is.null(block) == FALSE) {
-      new_end <- str_interp(', "ATLAS_BLOCK" : "${block}"}')
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-    } else {
-      query <- query
-    }
-
-    # Define a filter that excludes the observation column...
-    if (is.null(fields) == TRUE) {
-      fields <- '{"OBSERVATIONS" : false}'
-
-      # Identify AC fields for omission
-      AC.fields <- nonEBD_fields()
-
-      # Build a field string for the query if necessary
-      if (EBD_fields_only == TRUE) {
-        # Convert the list of field names to a mongolite filter string
-        fields_string <- paste0('{', paste0('"', AC.fields, '" : false',
-                                            collapse = ', '))
-
-        # Redefine fields so that it can be pasted with the filter string
-        fields <- ', "OBSERVATIONS" : false}'
-
-        # Combine with the existing fields string
-        fields <- paste0(fields_string, fields)
-      }
-
-      # ... but if fields are provided, use those as a filter
-    } else {
-      # Convert the list of field names to a mongolite filter string
-      fields_string <- paste0('{', paste0('"', fields, '" : true',
-                                          collapse = ', '), '}')
-      fields <- c(fields_string)
-    }
-
-    # Retrieve the checklists
-    checklists <- connection$find(query = query, fields = fields)
-    names(checklists) <- str_to_lower(names(checklists))
-    checklists <- filter_project_records(checklists, project)
-  }
-
-
-  if (database == "EBD") {
-    library(auk)
-
-    # Condition next action on whether NCBA records only are desired.
-    if (is.null(project) == FALSE) {
-      # Read in sampling data frame with auk
-      sampling <- EBD_sampling %>%
-        auk_sampling() %>%
-        auk_project(project) %>%
-        auk_filter(file = "TMP_EBD.txt", overwrite = TRUE) %>%
-        read_sampling() %>%
-        data.frame()
-    } else {
-      sampling <- EBD_sampling %>%
-        auk_sampling() %>%
-        auk_filter(file = "TMP_EBD.txt", overwrite = TRUE) %>%
-        read_sampling() %>%
-        data.frame()
-    }
-
-    names(sampling) <- str_to_lower(names(sampling))
-    sampling <- filter_project_records(sampling, project)
-
-    # Pull out desired block and observer
-    if (is.null(observer) == FALSE) {
-      sampling <- filter(sampling, observer_id == observer)
-    } else {
-      sampling <- sampling
-    }
-
-    if (is.null(block) == FALSE) {
-      sampling <- filter(sampling, atlas_block == block)
-    } else {
-      sampling <- sampling
-    }
-
-    # Subset the columns
-    if (is.null(fields) == FALSE) {
-      checklists <- select(sampling, fields)
-    } else {
-      checklists <- sampling
-    }
-  }
-
-  return(checklists)
+get_checklists <- function(sampling, fields = NULL, project = NULL,
+                           observer = NULL, block = NULL, state = NULL,
+                           county = NULL, start_date = NULL, end_date = NULL,
+                           boundary = NULL) {
+  records <- read_ebd_input(sampling, type = "sampling")
+  records <- filter_ebd_records(
+    records,
+    observer = observer,
+    block = block,
+    project = project,
+    state = state,
+    county = county,
+    start_date = start_date,
+    end_date = end_date,
+    boundary = boundary
+  )
+  select_ebd_fields(records, fields)
 }
 
-
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-get_all_checklists <- function(drop_ncba_col=TRUE){
-  # Get a data frame of checklists from the AtlasCache
-  #
-  # Arguments:
-  # drop_ncba_col -- Setting to TRUE will drop columns from the NCBA database
-  #   that are not provided by eBird. List of columns found in eBird Sampling
-  #   Dataset on 2/18/2022.
-  #
-  # Example:
-  # lists <- get_all_checklists(drop_ncba_col=FALSE)
-  library(tidyverse)
-
-  # Connect to the NCBA database
-  connection <- connect_ncba_db("ebd_mgmt", "ebd")
-
-  # Define a query
-  query <- '{}'
-
-  # Define a filter that excludes the observation column
-  filter <- '{"OBSERVATIONS":0}'
-
-  # Retrieve the checklists
-  checklists <- connection$find(query = query, fields = filter)
-
-  # Make column names lower case to match eBird data download format
-  colnames(checklists) <- tolower(colnames(checklists))
-
-  # Drop columns not in eBird sampling database.
-  colnames(checklists)[1] <- c("checklist_id")
-
-  if (drop_ncba_col == TRUE) {checklists %>% select(
-    any_of(c("checklist_id", "last_edited_date", "county", "county_code",
-      "iba_code", "bcr_code", "usfws_code", "atlas_block",
-      "locality", "locality_id", "locality_type", "latitude",
-      "longitude", "observation_date", "time_observations_started",
-      "observer_id", "observer_orcid_id", "sampling_event_identifier",
-      "observation_type", "protocol_name", "protocol_code",
-      "project_names", "project_identifiers", "duration_minutes",
-      "effort_distance_km", "effort_area_ha", "number_observers",
-      "all_species_reported", "group_identifier", "checklist_comments")))}
-  else {checklists <- checklists}
-
-  # Coerce data types of some columns to match eBird database format
-  checklists <- transform(checklists, bcr_code = as.integer(bcr_code),
-                          duration_minutes = as.integer(duration_minutes),
-                          all_species_reported = as.logical(all_species_reported),
-                          observation_date = as.Date(observation_date))
+get_all_checklists <- function(sampling, fields = NULL, ...) {
+  get_checklists(sampling = sampling, fields = fields, ...)
 }
 
-
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-get_observations <- function(database = "AtlasCache", species = NULL,
-                             observer = NULL, block = NULL,
-                             project = "North Carolina Bird Atlas", EBD_fields_only = FALSE,
-                             fields = NULL) {
-  # Returns a data frame of species observations
-  #
-  # Description:
-  #   Retrieves the observation records for a species from either the NCBA
-  #   database or from a downloaded copy of the EBD.  If data is requested from
-  #   the Atlas Cache, then NCBA columns that are not found in the EBD databases
-  #   can be dropped or retained. Additionally, a customized list of fields can
-  #   be specified to limit the columns that are included in the output data
-  #   frame.
-  #
-  # Arguments:
-  # species -- common name of the species
-  # database -- either "EBD" for a downloaded eBird database or "AtlasCache" for
-  #   the NCBA mongodb.
-  # EBD_fields_only -- whether to include non-EBD, Atlas Cache fields in the output
-  #   data frame. TRUE or FALSE and defaults to FALSE. This argument is set to
-  #   FALSE if the fields argument in not NULL. When database is set to EBD,
-  #   this parameter is obsolete.
-  # NCBA_only -- whether to exclude non-NCBA project records.  This argument
-  #   is set to FALSE if the fields argument in not NULL.
-  # fields -- a list of fields to return, excluding those not listed.  The field
-  #   names need to be entered in upper case.  This parameter offers no speed
-  #   benefit with EBD sampling datasets due to the structure of auk.
-  #
-  # Notes:
-  # - Data frame output when setting database to "AtlasCache" may require
-  #     additional wrangling with the to_EBD_format function before subsequent
-  #     functions can be used.
-
-  library(tidyverse)
-  library(auk)
-
-  # SET UP ---------------------------------------------------------------------
-  # Set the working directory
-  # if (is.null(work_dir) == FALSE) {
-  #   setwd(work_dir)
-  # }
-
-  # If a list of fields is provided, set EBD_fields_only to FALSE
-  if (is.null(fields) == FALSE) {
-    EBD_fields_only = FALSE
-
-    # and make upper case
-    fields <- str_to_upper(fields)
-  }
-
-  # ATLAS CACHE ----------------------------------------------------------------
-  if (database == "AtlasCache") {
-    # Connect to the NCBA database
-    # connection <- connect_ncba_db("ebd_mgmt", "ebd")
-    connection <- connect_ncba_db("ebd_mgmt", "ncba_functions_ebd_view")
-
-    # ---------- QUERY DEFINITION ----------
-    # Project filtering is done after retrieval for v1.16 compatibility.
-    query <- '{}'
-
-    # Next, address observer
-    if (is.null(observer) == FALSE) {
-      # Avoid a leading comma
-      if (query == '{}') {
-        new_end <- str_interp('"OBSERVER_ID" : "${observer}"}')
-      } else {
-        new_end <- str_interp(', "OBSERVER_ID" : "${observer}"}')
-      }
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-    } else {
-      query <- query
-    }
-
-    # Next, address block id
-    if (is.null(block) == FALSE) {
-      if (query == '{}') {
-        new_end <- str_interp('"ATLAS_BLOCK" : "${block}"}')
-      } else {
-        new_end <- str_interp(', "ATLAS_BLOCK" : "${block}"}')
-      }
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-    } else {
-      query <- query
-    }
-
-    # Next, address species
-    if (is.null(species) == FALSE) {
-      if (query == '{}') {
-        new_end <- str_interp('"OBSERVATIONS.COMMON_NAME" : "${species}"}')
-      } else {
-        new_end <- str_interp(', "OBSERVATIONS.COMMON_NAME" : "${species}"}')
-      }
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-    } else {
-      query <- query
-    }
-
-    # ---------- FIELDS ----------
-    # Define a fields filter for the desired columns...
-    if (is.null(fields) == TRUE) {
-      if (EBD_fields_only == TRUE) {
-        # Identify AC fields for omission
-        AC.fields <- nonEBD_fields()
-
-        # Convert the list of field names to a mongolite filter string
-        #   this will allow observations field through which then gets unnested
-        #   but that is OK because all fields nested within OBSERVATIONS are
-        #   EBD fields
-        fields2 <- paste0('{', paste0('"', AC.fields, '" : false',
-                                      collapse = ', '), '}')
-      }
-
-      if (EBD_fields_only == FALSE) {
-        # don't include this field, duplicated in OBSERVATIONS
-        fields2 <- '{}'
-      }
-    }
-
-    # ... but if fields are provided, use those as a filter
-    if (is.null(fields) == FALSE) {
-      # Convert the list of field names to a mongolite filter string
-      fields_string <- paste0('{', paste0('"', fields, '" : true',
-                                          collapse = ', '))
-
-      # Redefine fields so that it can be pasted with the filter string
-      fields2 <- ', "OBSERVATIONS" : true}'
-
-      # Combine with the existing fields string
-      fields2 <- paste0(fields_string, fields2)
-    }
-
-    # ---------- GET RECORDS ----------
-    # Retrieve the checklists
-    if (is.null(species) == FALSE) {
-      records <- connection$find(fields = fields2, query = query) %>%
-        # Expands observations
-        unnest(cols = (c(OBSERVATIONS))) %>%
-        # Rows for non-target species detected along
-        filter(COMMON_NAME == species)
-      # with target species exist and need to be dropped.
-    } else {
-      records <- connection$find(fields = fields2, query = query) %>%
-        unnest(cols = (c(OBSERVATIONS)))
-    }
-
-    names(records) <- str_to_lower(names(records))
-    records <- filter_project_records(records, project)
-
-    # Second pass at dropping unwanted fields
-    # (needed because of nested fields).
-    if (is.null(fields) == FALSE) {
-      # Get a list of names from fields that
-      # are still in the columns of records
-      dropem <- intersect(names(records), fields)
-
-      # Drop the unwanted columns
-      records <- records %>% select(any_of(dropem))
-    }
-    return(data.frame(records))
-  }
-
-  # EBIRD BASIC DATASET -------------------------------------------------------
-  if (database == "EBD") {
-    library(auk)
-
-    # Condition next action on whether a single species is specified.
-    if (is.null(species) == FALSE) {
-      # Read in sampling data frame with auk
-      ebd <- EBD_observations %>%
-        auk_ebd() %>%
-        auk_species(species = species) %>%
-        auk_filter("TMP_EBD.txt", overwrite = TRUE) %>%
-        read_ebd() %>%
-        data.frame()
-    }
-
-    if (is.null(species) == TRUE) {
-      ebd <- EBD_observations %>%
-        auk_ebd() %>%
-        auk_filter("TMP_EBD.txt", overwrite = TRUE) %>%
-        read_ebd() %>%
-        data.frame()
-    }
-
-    names(ebd) <- str_to_lower(names(ebd))
-    ebd <- filter_project_records(ebd, project)
-
-    # Pull out desired block
-    if (is.null(block) == FALSE) {
-      ebd <- filter(ebd, atlas_block == block)
-    }
-
-    # Pull out desired observer
-    if (is.null(observer) == FALSE) {
-      ebd <- filter(ebd, observer_id == observer)
-    }
-
-    # Subset the columns
-    if (is.null(fields) == FALSE) {
-      ebd <- select(ebd, str_to_lower(fields))
-    } else {
-      checklists <- ebd
-    }
-    return(ebd)
-  }
+get_observations <- function(observations, species = NULL,
+                             observer = NULL, block = NULL, project = NULL,
+                             fields = NULL, state = NULL, county = NULL,
+                             start_date = NULL, end_date = NULL,
+                             boundary = NULL) {
+  records <- read_ebd_input(observations, type = "observations")
+  records <- filter_ebd_records(
+    records,
+    species = species,
+    observer = observer,
+    block = block,
+    project = project,
+    state = state,
+    county = county,
+    start_date = start_date,
+    end_date = end_date,
+    boundary = boundary
+  )
+  select_ebd_fields(records, fields)
 }
 
-
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-get_breeding_records <- function(behaviors = NULL,
+get_breeding_records <- function(observations, behaviors = NULL,
                                  observer = NULL, block = NULL,
-                                 project = "EBIRD_ATL_NC",
-                                 EBD_fields_only = FALSE,
-                                 fields = NULL,
-                                 database = "AtlasCache") {
-  # Returns a data frame of observations with breeding/behavior codes
-  #
-  # Description:
-  #   Retrieves the observation records with breeding/behavior codes from either
-  #   the NCBA database or from a downloaded copy of the EBD.  Results can be
-  #   limited to records with breeding/behavior codes of interest.  If data is
-  #   requested from the Atlas Cache, then NCBA columns that are not found in
-  #   the EBD databases can be dropped or retained.  Additionally, a customized
-  #   list of fields can be specified to limit the columns that are included in
-  #   the output data frame.
-  #
-  # Arguments:
-  # behaviors -- a list of breeding/behavior codes of interest.  Setting this to
-  #   NULL will return records with any of the breeding/behavior codes.
-  # EBD_fields_only -- whether to include non-EBD, Atlas Cache fields in the output
-  #   data frame. TRUE or FALSE and defaults to FALSE. This argument is set to
-  #   FALSE if the fields argument in not NULL. When database is set to EBD,
-  #   this parameter is obsolete.
-  # project -- atlas project to access.  This argument
-  #   is set to FALSE if the fields argument in not NULL.
-  # fields -- a list of fields to return, excluding those not listed.  The field
-  #   names need to be entered in upper case.  This parameter offers no speed
-  #   benefit with EBD sampling datasets due to the structure of auk.
-  # database -- either "EBD" for a downloaded eBird database or "AtlasCache" for
-  #   the NCBA mongodb.
-  #
-  # Notes:
-  # - Data frame output when setting database to "AtlasCache" may require
-  #     additional wrangling with the to_EBD_format function before subsequent
-  #     functions can be used.
-
-  library(tidyverse)
-  library(auk)
-
-  # SET UP ---------------------------------------------------------------------
-  # Set the working directory
-  # if (is.null(work_dir) == FALSE) {
-  #   setwd(work_dir)
-  # }
-
-  # If a list of fields is provided, set EBD_fields_only to FALSE
-  if (is.null(fields) == FALSE) {
-    EBD_fields_only = FALSE
-
-    # and make upper case
-    fields <- str_to_upper(fields)
+                                 project = NULL, fields = NULL,
+                                 state = NULL, county = NULL,
+                                 start_date = NULL, end_date = NULL,
+                                 boundary = NULL) {
+  if (is.null(behaviors)) {
+    behaviors <- breeding_codes(lumped = FALSE)
   }
-
-  # Handle condition where behavior codes is NULL
-  if (is.null(behaviors) == TRUE) {
-    behaviors = breeding_codes(lumped = FALSE)
-  }
-
-  # ATLAS CACHE ----------------------------------------------------------------
-  if (database == "AtlasCache") {
-    # Reformat behaviors argument as a string
-    behaviors_mongolite <- paste0('["', paste(behaviors, collapse = '", "'), '"]')
-
-    # Connect to the NCBA database
-    connection <- connect_ncba_db("ebd_mgmt", "ebd")
-
-    # ---------- QUERY DEFINITION ----------
-    # Project filtering is done after retrieval for v1.16 compatibility.
-    query <- '{}'
-
-    # Next, address observer
-    if (is.null(observer) == FALSE) {
-      # Avoid a leading comma
-      if (query == '{}') {
-        new_end <- str_interp('"OBSERVER_ID" : "${observer}"}')
-      } else {
-        new_end <- str_interp(', "OBSERVER_ID" : "${observer}"}')
-      }
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-    } else {
-      query <- query
-    }
-
-    # Next, address block id
-    if (is.null(block) == FALSE) {
-      if (query == '{}') {
-        new_end <- str_interp('"ATLAS_BLOCK" : "${block}"}')
-      } else {
-        new_end <- str_interp(', "ATLAS_BLOCK" : "${block}"}')
-      }
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-    } else {
-      query <- query
-    }
-
-    # Next, address species
-    if (is.null(behaviors) == FALSE) {
-      if (query == '{}') {
-        new_end <- str_interp(
-          '"OBSERVATIONS.BEHAVIOR_CODE" : { "$in" : ${behaviors_mongolite} } }'
-        )
-      } else {
-        new_end <- str_interp(
-          ', "OBSERVATIONS.BEHAVIOR_CODE" : {"$in":${behaviors_mongolite}} }'
-        )
-      }
-      query <- paste0(substr(query, 1, nchar(query)-1), new_end)
-    } else {
-      query <- query
-    }
-
-
-    # ---------- FIELDS ----------
-    # Define a fields filter for the desired columns...
-    if (is.null(fields) == TRUE) {
-      if (EBD_fields_only == TRUE) {
-        # Identify AC fields for omission
-        AC.fields <- nonEBD_fields()
-
-        # Convert the list of field names to a mongolite filter string
-        #   this will allow observations field through which then gets unnested
-        #   but that is OK because all fields nested within OBSERVATIONS are
-        #   EBD fields
-        fields2 <- paste0('{', paste0('"', AC.fields, '" : false',
-                                      collapse = ', '), '}')
-      }
-
-      if (EBD_fields_only == FALSE) {
-        fields2 <- '{}'
-      }
-    }
-
-    # ... but if fields are provided, use those as a filter
-    if (is.null(fields) == FALSE) {
-      # Convert the list of field names to a mongolite filter string
-      fields_string <- paste0('{', paste0('"', fields, '" : true',
-                                          collapse = ', '))
-
-      # Redefine fields so that it can be pasted with the filter string
-      fields2 <- ', "OBSERVATIONS" : true}'
-
-      # Combine with the existing fields string
-      fields2 <- paste0(fields_string, fields2)
-    }
-
-    # ---------- GET RECORDS ----------
-    # Retrieve the checklists #
-    records <- connection$find(fields = fields2, query = query) %>%
-      unnest(cols = (c(OBSERVATIONS))) %>% # Expands observations
-      filter(BREEDING_CODE %in% behaviors) # Rows for non-target records detected along
-    # with target records exist and need to be dropped.
-
-    names(records) <- str_to_lower(names(records))
-    records <- filter_project_records(records, project)
-
-    # Second pass at dropping unwanted fields (needed because of nested fields).
-    if (is.null(fields) == FALSE) {
-      # Get a list of names from fields that are still in the columns of records
-      dropem <- intersect(names(records), fields)
-
-      # Drop the unwanted columns
-      records <- records %>% select(any_of(dropem))
-    }
-  }
-
-  # EBIRD BASIC DATASET --------------------------------------------------------
-  if (database == "EBD") {
-    library(auk)
-
-    # Condition next action on whether a single species is specified.
-    if (is.null(behaviors) == FALSE) {
-      # Read in sampling data frame with auk
-      ebd <- EBD_observations %>%
-        auk_ebd() %>%
-        auk_breeding() %>%
-        auk_filter("TMP_EBD.txt", overwrite = TRUE) %>%
-        read_ebd() %>%
-        data.frame()
-    }
-
-    if (is.null(behaviors) == TRUE) {
-      ebd <- EBD_observations %>%
-        auk_ebd() %>%
-        auk_filter("TMP_EBD.txt", overwrite = TRUE) %>%
-        read_ebd() %>%
-        data.frame()
-    }
-
-    names(ebd) <- str_to_lower(names(ebd))
-    ebd <- filter_project_records(ebd, project)
-
-    # Pull out desired block
-    if (is.null(block) == FALSE) {
-      ebd <- filter(ebd, atlas_block == block)
-    }
-
-    # Pull out desired observer
-    if (is.null(observer) == FALSE) {
-      ebd <- filter(ebd, observer_id == observer)
-    }
-
-    # Remove unwanted codes
-    ebd <- filter(ebd, behavior_code %in% behaviors)
-
-    # Subset the columns
-    if (is.null(fields) == FALSE) {
-      records <- select(ebd, str_to_lower(fields))
-    } else {
-      records <- ebd
-    }
-
-
-  }
-  return(records)
+  records <- read_ebd_input(observations, type = "observations")
+  records <- filter_ebd_records(
+    records,
+    observer = observer,
+    block = block,
+    project = project,
+    state = state,
+    county = county,
+    behaviors = behaviors,
+    start_date = start_date,
+    end_date = end_date,
+    boundary = boundary
+  )
+  select_ebd_fields(records, fields)
 }
 
-
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-observer_priority_by_breeding <- function(observer, data) {
+observer_priority_by_breeding <- function(
+  observer, observations, blocks, summarize = c("species", "blocks")
+) {
   # Returns a table with species or block tallies by block type and breeding
   #   category.
   #
@@ -1827,23 +1299,24 @@ observer_priority_by_breeding <- function(observer, data) {
   #
   # Arguments:
   # observer -- an eBird observer id
-  # data -- enter "species" or "blocks" to pick which data to summarize.
-  #
-  library(auk)
+  # observations -- local EBD path or data frame.
+  # blocks -- local block reference data including priority values.
+  # summarize -- whether to count species or blocks.
 
+  summarize <- match.arg(summarize)
+  #
   # Get a data frame of atlas blocks with the priority column
-  blocks <- get_blocks(spatial = FALSE,
-                       fields = c("ID_BLOCK_CODE", "PRIORITY"))
+  blocks <- get_blocks(blocks, fields = c("atlas_block", "priority"))
 
   # Get a data frame of the observer's observations, join get PRIORITY
-  observations <- get_observations(observer = observer) %>%
+  observations <- get_observations(observations, observer = observer) %>%
     to_EBD_format() %>%
-    auk_unique()
+    auk::auk_unique()
 
   # Drop excess columns in observations and join to get PRIORITY
   obs0 <- observations %>%
     select(c("atlas_block", "common_name", "breeding_category")) %>%
-    left_join(blocks, by = join_by("atlas_block" == "ID_BLOCK_CODE")) %>%
+    left_join(blocks, by = "atlas_block") %>%
     data.frame()
 
   # Replace the values in breeding_category with words
@@ -1860,17 +1333,16 @@ observer_priority_by_breeding <- function(observer, data) {
   obs0$breeding_category <- ifelse(is.na(obs0$breeding_category), "observed",
                                    obs0$breeding_category)
 
-  # Replace the values in PRIORITY.  0 = non-priority, 1 = priority.
-  obs0$PRIORITY <- ifelse(obs0$PRIORITY == 0, "non-priority", "priority")
+  obs0$priority <- ifelse(obs0$priority == 0, "non-priority", "priority")
 
   # Species --------------------------------------------------------------------
-  if (data == "species") {
+  if (summarize == "species") {
     # Make a summary data frame with PRIORITY values as the index, breeding_category values
     # as the columns, and the number of species (i.e., common_names) in each cell.
     obs1 <- obs0 %>%
-      group_by(PRIORITY, breeding_category) %>%
+      group_by(priority, breeding_category) %>%
       summarise(n = n_distinct(common_name)) %>%
-      rename("block_type" = PRIORITY,
+      rename("block_type" = priority,
              "breeding_category" = breeding_category,
              "species_count" = n) %>%
       data.frame() %>%
@@ -1895,14 +1367,14 @@ observer_priority_by_breeding <- function(observer, data) {
   }
 
   # Data -----------------------------------------------------------------------
-  if (data == "blocks") {
+  if (summarize == "blocks") {
     # Make a summary data frame with PRIORITY values as the index,
     #   breeding_category values as the columns, and the number of blocks
     #   (i.e., atlas_block) in each cell.
     obs2 <- obs0 %>%
-      group_by(PRIORITY, breeding_category) %>%
+      group_by(priority, breeding_category) %>%
       summarise(n = n_distinct(atlas_block)) %>%
-      rename("block_type" = PRIORITY,
+      rename("block_type" = priority,
              "breeding_category" = breeding_category,
              "block_count" = n) %>%
       data.frame() %>%
@@ -1950,9 +1422,7 @@ blocks_observed_in <- function(observations, start_day = 0, end_day = 366,
   #   after the end day.  Unwanted breeding categories can be filtered out of
   #   the data during the process.
   #
-  # Note:
-  # Non-NCBA records are not assigned to an atlas block and thus get dropped
-  #   by this function when is performs a "group by" on the atlas_block field.
+  # Records without an atlas block are excluded from the returned block list.
   #
   # Arguments:
   # observations -- data frame of observation records obtained with
@@ -1983,7 +1453,7 @@ blocks_observed_in <- function(observations, start_day = 0, end_day = 366,
   # Collapse away duplicates
   fields <- c("atlas_block", "common_name")
   obs <- obs %>%
-    select(fields) %>%
+    select(all_of(fields)) %>%
     distinct()
 
   return(obs)
@@ -1999,7 +1469,7 @@ lists_by_week <- function(checklists){
   # checklists -- data frame of checklists w/ observation_date field
   #
   # Example:
-  # week.figure <- lists_by_week(get_all_checklists(drop_ncba_col=TRUE))
+  # week.figure <- lists_by_week(checklists)
   # plot(week.figure)
 
   by_week <- checklists %>%
@@ -2032,50 +1502,52 @@ counties_NC <- function(){
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-observer_complete_by_priority <- function(observer, data) {
+observer_complete_by_priority <- function(
+  observer, sampling, blocks, summarize = c("checklists", "blocks")
+) {
   # Returns a data frame summarizing an observers effort by checklist
   #   completeness and block type.  Reported values can be number of checklists
   #   or number of blocks.
   #
   # Description:
   # Creates a data frame with rows for block type and columns for checklist type
-  #   (complete or incomplete).  The data parameter controls what the cell
+  #   (complete or incomplete).  The summarize parameter controls the cell
   #   values are.  Selecting "checklists" will present the number of checklists
   #   in each combination, whereas selecting "blocks" will present the number of
   #   blocks with checklists in each combination.
   #
   # Arguments:
   # observer -- an eBird observer id
-  # data -- your choice of what to summarize.  Either "checklists" or "blocks"
+  # sampling -- local Sampling Event Dataset path or data frame.
+  # blocks -- local block reference data including priority values.
+  # summarize -- whether to count checklists or blocks.
 
-  # Get a data frame of atlas blocks with the priority column
-  blocks <- get_blocks(spatial = FALSE,
-                       fields = c("ID_BLOCK_CODE", "PRIORITY"))
+  summarize <- match.arg(summarize)
 
-  # Get a data frame of the observer's checklists, join get PRIORITY
-  checklists <- get_checklists(observer = observer) %>%
+  blocks <- get_blocks(blocks, fields = c("atlas_block", "priority"))
+
+  checklists <- get_checklists(sampling, observer = observer) %>%
     to_EBD_format() %>%
-    auk_unique(checklists_only = TRUE)
+    auk::auk_unique(checklists_only = TRUE)
 
   # Drop excess columns in checklists and join to get PRIORITY
   checks0 <- checklists %>%
     select(c("atlas_block", "all_species_reported", "sampling_event_identifier")) %>%
-    left_join(blocks, by = join_by("atlas_block" == "ID_BLOCK_CODE")) %>%
+    left_join(blocks, by = "atlas_block") %>%
     data.frame()
 
-  # Replace the values in PRIORITY.
-  checks0$PRIORITY <- ifelse(checks0$PRIORITY == 1, "priority", "non-priority")
+  checks0$priority <- ifelse(checks0$priority == 1, "priority", "non-priority")
 
   # Replace the values in all_species_reported.
   checks0$all_species_reported <- ifelse(checks0$all_species_reported == TRUE,
                                          "complete", "incomplete")
 
-  if (data == "blocks") {
+  if (summarize == "blocks") {
     # Make a summary data frame.
     obs3 <- checks0 %>%
-      group_by(PRIORITY, all_species_reported) %>%
+      group_by(priority, all_species_reported) %>%
       summarise(n = n_distinct(atlas_block)) %>%
-      rename("block_type" = PRIORITY,
+      rename("block_type" = priority,
              "checklist_type" = all_species_reported,
              "block_count" = n) %>%
       data.frame() %>%
@@ -2086,12 +1558,12 @@ observer_complete_by_priority <- function(observer, data) {
     return(obs3)
   }
 
-  if (data == "checklists") {
+  if (summarize == "checklists") {
     # Make a summary data frame.
     obs4 <- checks0 %>%
-      group_by(PRIORITY, all_species_reported) %>%
+      group_by(priority, all_species_reported) %>%
       summarise(n = n_distinct(sampling_event_identifier)) %>%
-      rename("block_type" = PRIORITY,
+      rename("block_type" = priority,
              "checklist_type" = all_species_reported,
              "checklist_count" = n) %>%
       data.frame() %>%
@@ -2144,8 +1616,7 @@ effort_distance_boxplot <- function(checklists){
   # checklists -- data frame of checklists w/ effort_distance_km.
   #
   # Example:
-  # effort.dist <- effort_distance_boxplot(get_all_checklists(config,
-  #                                                         drop_ncba_col=TRUE))
+  # effort.dist <- effort_distance_boxplot(checklists)
   # plot(effort.dist)
   boxplot <- ggplot(data=checklists) +
     geom_boxplot(mapping=aes(y=effort_distance_km, x=""),
@@ -2168,8 +1639,7 @@ duration_minutes_boxplot <- function(checklists){
   # checklists -- data frame of checklists w/ effort_minutes.
   #
   # Example:
-  # duration.min <- plot_checklists_coords(get_all_checklists(config,
-  #                                                        drop_ncba_col=TRUE))
+  # duration.min <- plot_checklists_coords(checklists)
   # plot(duration.min)
   boxplot <- ggplot(data=checklists) +
     geom_boxplot(mapping=aes(y=duration_minutes, x=""),
@@ -2191,8 +1661,7 @@ start_time_boxplot <- function(checklists){
   # checklists -- data frame of checklists w/ start time_observations_started.
   #
   # Example:
-  # start.box <- start_time_boxplot(get_all_checklists(config,
-  #                                                    drop_ncba_col=TRUE))
+  # start.box <- start_time_boxplot(checklists)
   # plot(start.box)
   # make a vector of plottable start times.
   library(hms)
@@ -2223,8 +1692,7 @@ locality_type_pie <- function(checklists){
   # checklists -- data frame of checklists w/ locality_type.
   #
   # Example:
-  # locality.pie <- locality_type_pie(get_all_checklists(config,
-  #                                                        drop_ncba_col=TRUE))
+  # locality.pie <- locality_type_pie(checklists)
   # plot(locality.pie)
 
   by_locality_type <- checklists %>%
@@ -2381,8 +1849,7 @@ protocol_type_pie <- function(checklists){
   # checklists -- data frame of checklists w/ observation_type.
   #
   # Example:
-  # protocol.pie <- protocol_type_pie(get_all_checklists(config,
-  #                                                        drop_ncba_col=TRUE))
+  # protocol.pie <- protocol_type_pie(checklists)
   # plot(protocol.pie)
 
   if (!"observation_type" %in% names(checklists) &&
@@ -2417,7 +1884,7 @@ year_bar <- function(checklists){
   # checklists -- data frame of checklists w/ year.
   #
   # Example:
-  # year.bar <- year_bar(get_all_checklists(config, drop_ncba_col=TRUE))
+  # year.bar <- year_bar(checklists)
   # plot(year.bar)
 
   barchart <- ggplot(data=checklists) +
@@ -2513,104 +1980,68 @@ records_as_sf <- function(records_df, kind, method, fill_na_km = 0.1) {
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-block_predicted_spp <- function(block, source) {
-  # Returns predicted summer and winter species lists.
-  #
-  # Description:
-  # The AtlasCache blocks document contains fields that report species lists
-  #   for each block in summer and winter.  Those lists are derived from
-  #   predictions by the USGS GAP Analysis Program and eBird.  This function
-  #   retrieves lists of species that were predicted to occupy a
-  #   block of interest from a source of interest of each summer and winter.
-  #
-  # Arguments:
-  # block -- the eBird ID code of the block of interest.
-  # source -- who's prediction do you want: "GAP" or "eBird"?
+block_predicted_spp <- function(block, source, predictions) {
+  predictions <- normalize_prediction_data(predictions)
+  source <- tolower(as.character(source))
+  if (length(source) != 1L || is.na(source) ||
+      !source %in% c("gap", "ebird")) {
+    stop("'source' must be 'GAP' or 'eBird'.", call. = FALSE)
+  }
+  block_records <- predictions[
+    predictions$atlas_block == as.character(block) &
+      predictions$source == source &
+      predictions$present %in% c(TRUE, 1, "1"), , drop = FALSE
+  ]
+  summer_seasons <- if (source == "ebird") c("summer", "breeding") else "summer"
+  winter_seasons <- if (source == "ebird") c("winter", "wintering") else "winter"
+  list(
+    summer = unique(block_records$species[block_records$season %in% summer_seasons]),
+    winter = unique(block_records$species[block_records$season %in% winter_seasons])
+  )
+}
 
-  source_lookup <- list("GAP" = "GAP_SPP", "eBird" = "EBD_SPP")
-  source <- source_lookup[[source]]
-
-  # Connect to the blocks collection (table)
-  connection_blocks <- connect_ncba_db(
-    database = "ebd_mgmt",
-    collection = "blocks"
+# ------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+get_predicted_presence <- function(species, source, season, predictions) {
+  predictions <- normalize_prediction_data(predictions)
+  source <- tolower(as.character(source))
+  season <- tolower(as.character(season))
+  if (length(source) != 1L || is.na(source) ||
+      !source %in% c("gap", "ebird")) {
+    stop("'source' must be 'GAP' or 'eBird'.", call. = FALSE)
+  }
+  if (length(season) != 1L || is.na(season)) {
+    stop("'season' must be a single season name.", call. = FALSE)
+  }
+  season_values <- switch(
+    source,
+    ebird = switch(
+      season,
+      summer = c("summer", "breeding"),
+      breeding = c("summer", "breeding"),
+      winter = c("winter", "wintering"),
+      wintering = c("winter", "wintering"),
+      stop("'season' must identify summer/breeding or winter/wintering.",
+           call. = FALSE)
+    ),
+    gap = switch(
+      season,
+      summer = c("summer", "breeding"),
+      breeding = c("summer", "breeding"),
+      winter = c("winter", "wintering"),
+      wintering = c("winter", "wintering"),
+      stop("'season' must identify summer/breeding or winter/wintering.",
+           call. = FALSE)
+    )
   )
 
-  # Define and execute a query (with fields) for blocks of predicted presence.
-  fields <- str_interp('{"${source}": true}')
-  query <- str_interp('{"ID_BLOCK_CODE" : "${block}"}')
-  pres <- connection_blocks$find(query = query, fields = fields) %>%
-    unnest(source)
-
-  # GAP prediction
-  if (source == "GAP_SPP") {
-    # Summer list
-    summer_spp <- pres %>%
-      filter(SUMMER == 1)
-    summer_spp <- summer_spp$PRIMARY_COM_NAME
-
-    # Winter list
-    winter_spp <- pres %>%
-      filter(WINTER == 1)
-    winter_spp <- winter_spp$PRIMARY_COM_NAME
-  }
-
-  # eBird prediction
-  if (source == "EBD_SPP") {
-    # Summer list
-    summer_spp <- pres %>%
-      filter(BREEDING == 1)
-    summer_spp <- summer_spp$PRIMARY_COM_NAME
-
-    # Winter list
-    winter_spp <- pres %>%
-      filter(WINTERING == 1)
-    winter_spp <- winter_spp$PRIMARY_COM_NAME
-  }
-
-  return(list("summer" = summer_spp, "winter" = winter_spp))
+  result <- predictions[
+    predictions$species == species & predictions$source == source &
+      predictions$season %in% season_values &
+      predictions$present %in% c(TRUE, 1, "1"), , drop = FALSE
+  ]
+  unique(result[c("atlas_block", "species", "source", "season", "present")])
 }
-
-
-# ------------------------------------------------------------------------------
-# ------------------------------------------------------------------------------
-get_predicted_presence <- function(species, source, season) {
-  # Returns a dataframe of blocks where the species was predicted to occur.
-  #
-  # Description:
-  # The AtlasCache blocks document contains fields that report species lists
-  #   for each block in summer and winter.  Those lists are derived from
-  #   predictions by the USGS GAP Analysis Program and eBird.  This function
-  #   retrieves a dataframe of blocks that were predicted to be occupied by a
-  #   species of interested, during a season of interest, and from a source
-  #   of interest.
-  #
-  # Arguments:
-  # species -- the common name of the species of interest.
-  # source -- who's prediction do you want: "GAP" or "eBird"?
-  # season -- "summer" or "winter" for GAP; "breeding" or "wintering" for eBird
-
-  season <- str_to_upper(season)
-  source_lookup <- list("GAP" = "GAP_SPP", "eBird" = "EBD_SPP")
-  source <- source_lookup[[source]]
-
-  # Connect to the blocks collection (table)
-  connection_blocks <- connect_ncba_db(database = "ebd_mgmt",
-                                       collection = "blocks")
-
-  # Define and execute a query (with fields) for blocks of predicted presence.
-  fields <- '{"ID_BLOCK_CODE": true}'
-  query <- str_interp('{"${source}.PRIMARY_COM_NAME": "${species}", "${source}.${season}": 1}')
-  pres <- connection_blocks$find(fields = fields, query = query)
-
-  # Add a presence column for the source
-  pres$present <- TRUE
-  new_name <- paste0(source, "_", season)
-  pres <- rename(pres, !!new_name:= present)
-
-  return(pres)
-}
-
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
@@ -2681,81 +2112,61 @@ spp_count_summary <- function(observed_spp, predicted_spp) {
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-blocks_needed <- function(species, source, season, database, project,
-                          observations = NULL) {
-  # Returns a data frame of blocks with geometries where the species was
-  #   predicted to occur but has not been observed.
-  #
-  # Description:
-  # Relies upon other NCBA functions and AtlasCache datasets to create the
-  #   data frame.  The following are used: get_breeding_dates(), get_blocks(),
-  #   get_observations(), blocks_observed_in(), and get_predicted_presence().
-  #   This function's parameters are passed to some of those functions.  The
-  #   function get_observations() can be quite slow for some species, so an
-  #   option is provided to pass an observations data frame to avoid needing to
-  #   run get_observations() each time this is run.
-  #
-  # Arguments:
-  # species -- the common name of the species of interest.
-  # source -- who's prediction you want to base result upon: "GAP" or "eBird"
-  # season -- what season to get a prediction for ("summer" or "winter" for GAP,
-  #   and "breeding" or "wintering" for eBird)
-  # database -- which database to get observations from: "AtlasCache" or "EBD".
-  #   Default is AtlasCache
-  # project -- project to limit to (e.g., "EBIRD_ATL_NC").
-  # observations -- a data frame of observations that came from use of the
-  #   get_observations function.  If set to NULL (the default), then the
-  #   function will be run as part of the process, which increases runtime
-  #   greatly.
-
-  # Pull out breeding season records
-  breedates <- get_breeding_dates(species, day_year = TRUE)
-
-  # Get a blocks data frame with simple features
-  fields <- c("ID_BLOCK_CODE", "ID_EBD_NAME", "PRIORITY")
-  blocks_sf <- get_blocks(spatial = TRUE, fields = fields)
-
-  # Get all the observations for the species
-  if (is.null(observations) == TRUE) {
-    obs <- get_observations(species = species, database = database,
-                            project = project) %>%
-      to_EBD_format()
+blocks_needed <- function(species, source, season, observations, blocks,
+                          predictions, breeding_dates, project = NULL,
+                          priority_only = FALSE) {
+  season <- tolower(as.character(season))
+  if (length(season) != 1L || is.na(season)) {
+    stop("'season' must be a single season name.", call. = FALSE)
+  }
+  within <- switch(
+    season,
+    summer = TRUE,
+    breeding = TRUE,
+    winter = FALSE,
+    wintering = FALSE,
+    stop("'season' must be summer, breeding, winter, or wintering.",
+         call. = FALSE)
+  )
+  date_bounds <- get_breeding_dates(
+    species, breeding_dates = breeding_dates, day_year = FALSE
+  )
+  block_data <- get_blocks(blocks, spatial = TRUE,
+                           priority_only = priority_only)
+  observations <- get_observations(
+    observations, species = species, project = project
+  ) %>% to_EBD_format()
+  if (!all(c("atlas_block", "observation_date", "breeding_category") %in%
+           names(observations))) {
+    stop(
+      "Observations must include atlas_block, observation_date, and breeding_category.",
+      call. = FALSE
+    )
+  }
+  observation_dates <- as.Date(observations$observation_date)
+  month_day <- format(observation_dates, "%m-%d")
+  in_season <- if (date_bounds[[1]] <= date_bounds[[2]]) {
+    month_day >= date_bounds[[1]] & month_day <= date_bounds[[2]]
   } else {
-    obs <- observations
+    month_day >= date_bounds[[1]] | month_day <= date_bounds[[2]]
   }
-
-  # Pull out the blocks with observations
-  #   First we have to set the within parameter to TRUE or FALSE according to
-  #   desired season.
-  if (season %in% c("summer", "SUMMER", "breeding", "BREEDING") == TRUE) {
-    within = TRUE
+  if (!within) {
+    in_season <- !in_season
   }
-
-  if (season %in% c("winter", "WINTER", "wintering", "WINTERING") == TRUE) {
-    within = FALSE
-  }
-
-  # Get a data frame of blocks with observations
-  observed <- blocks_observed_in(observations = obs,
-                                 start_day = breedates[[1]],
-                                 end_day = breedates[[2]],
-                                 within = within,
-                                 breeding_categories = c("C4", "C3", "C2",
-                                                         "C1", ""))$atlas_block
-
-  # Pull out blocks that were in predicted range
-  predicted <-get_predicted_presence(species, source, season)$ID_BLOCK_CODE
-
-  # Find blocks from the predicted range that don't have any observations
-  needed <- setdiff(predicted, observed)
-
-  # Get a spatially-enabled data frame of records for the needed blocks
-  needed_sf <- filter(blocks_sf, ID_BLOCK_CODE %in% needed == TRUE)
-
-  # A column with a single value helps for making maps
-  needed_sf$needed <- "needed"
-
-  return(needed_sf)
+  observed_rows <- !is.na(observation_dates) & in_season &
+    observations$breeding_category %in% c("C4", "C3", "C2", "C1", "")
+  observed <- unique(observations$atlas_block[observed_rows])
+  observed <- observed[!is.na(observed)]
+  predicted <- get_predicted_presence(
+    species = species,
+    source = source,
+    season = season,
+    predictions = predictions
+  )$atlas_block
+  needed <- block_data[block_data$atlas_block %in% setdiff(predicted, observed), ,
+                       drop = FALSE]
+  needed$needed <- rep("needed", nrow(needed))
+  needed
 }
 
 # ------------------------------------------------------------------------------
@@ -2794,23 +2205,6 @@ visit_checklist <- function(sampling_event_identifier) {
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-nonEBD_fields <- function(case = "upper") {
-  # Returns a list of NCBA only fields that are in the Atlas Cache EBD
-  #   collection.
-  fields <- c("GEOM", "NCBA_REVIEW_DATE", "NCBA_REVIEWED", "NCBA_APPROVED",
-              "NCBA_REVIEWER", "NCBA_COMMENTS", "NCBA_BLOCK", "ID_BLOCK_CODE",
-              "ID_NCBA_BLOCK", "PRIORITY_BLOCK", "EBD_NOCTURNAL",
-              "NCBA_NOCTURNAL", "NCBA_NOCTURNAL_DURATION",
-              "NCBA_NOCTURNAL_PARTIAL", "NCBA_OBSDT_UTC", "NCBA_SEASON",
-              "NCBA_QUARTER", "NCBA_INKIND", "NCBA_BLOCK_CODE",
-              "NOCTURNAL", "ID_NCBA_BLOCK_CODE")
-  if (case == "lower") {
-    return (str_to_lower((fields)))
-  } else {
-    return(fields)
-  }
-}
-
 EBD_fields <- function(case = "upper") {
   # Returns a list of fields present in an EBD download
   fields <- c("checklist_id", "global_unique_identifier", "last_edited_date",
@@ -2838,76 +2232,40 @@ EBD_fields <- function(case = "upper") {
 
 # ------------------------------------------------------------------------------
 # ------------------------------------------------------------------------------
-map_needed_highest <- function(species, source = "GAP", database = "AtlasCache",
-                               priority_only = FALSE) {
-  # Returns a ggplot2 map of where breeding observations are needed and the
-  #   highest reported breeding category.
-  #
-  # Description:
-  # Returns a map showing the highest breeding code reported per block and the
-  #   blocks within which the species was predicted to occur but has not yet
-  #   been reported.  The function is written with options to choose a
-  #   prediction source (US GAP or eBird), database (AtlasCache or EBD), whether
-  #   to use only NCBA records, and whether to return results for non-priority
-  #   blocks.
-  #
-  # Arguments:
-  # species -- species common name
-  # source -- which source for a prediction: GAP or eBird.  GAP is default.
-  # database -- which database to get observations from: AtlasCache or EBD.
-  #   AtlasCache is the default.
-  # priority_only -- TRUE or FALSE whether to omit non-priority blocks from the
-  #   map. Default is FALSE.
-  library(auk)
-
-  # Get a blocks data frame with simple features
-  blocks <- get_blocks(spatial = TRUE, fields = c("ID_BLOCK_CODE", "PRIORITY"))
-
-  # Get all the species observations
-  obs <- get_observations(species = species) %>%
-    to_EBD_format() %>%
-    auk_unique()
-
-  # Get a spatial data frame of blocks needed in
-  if (source == "GAP") {
-    season <- "summer"
+map_needed_highest <- function(species, observations, blocks, predictions,
+                               breeding_dates, source = "eBird", season = NULL,
+                               project = NULL, priority_only = FALSE) {
+  if (is.null(season)) {
+    season <- if (tolower(source) == "gap") "summer" else "breeding"
   }
-  if (source == "eBird") {
-    season <- "breeding"
-  }
+  block_data <- get_blocks(blocks, spatial = TRUE,
+                           priority_only = priority_only)
+  local_observations <- get_observations(
+    observations, species = species, project = project
+  ) %>% to_EBD_format()
+  needed <- blocks_needed(
+    species = species,
+    source = source,
+    season = season,
+    observations = local_observations,
+    blocks = block_data,
+    predictions = predictions,
+    breeding_dates = breeding_dates,
+    project = project,
+    priority_only = priority_only
+  )
+  highest <- highest_category(
+    species = species,
+    observations = local_observations,
+    blocks = block_data
+  )
+  highest <- highest[!is.na(highest$highest_category), , drop = FALSE]
 
-  needed <- blocks_needed(species, source = source, season = season,
-                          database = database, observations = obs)
-
-  # Get a data frame of highest category per block
-  highest <- highest_category(species = species, dataframe = NULL) %>%
-    filter(is.na(highest_category) == FALSE)
-
-  # Exclude non-priority blocks if asked to do so
-  if (priority_only == TRUE) {
-    blocks <- filter(blocks, PRIORITY == 1)
-    needed <- filter(needed, PRIORITY == 1)
-    highest <- filter(highest, PRIORITY == 1)
-  }
-
-  # Make a map with ggplot2
-  the_plot <- ggplot() +
-    geom_sf(data = blocks, fill = "lightgrey", color = "darkgrey") +
-    geom_sf(data = needed, fill = "lightpink", color = "darkgrey") +
-    geom_sf(data = highest, aes(fill = highest_category), color = "darkgrey") +
-    scale_fill_manual(values = c("C1" = "lightyellow", "C2" = "gold",
-                                 "C3" = "lightgreen",
-                                 "C4" = "darkgreen"),
-                      labels = c("Confirmed", "Probable", "Possible", "Observed"),
-                      name = NULL) +
-    theme_void() +
-    labs(title = str_interp("Highest Breeding Category per Block for ${species}"),
-         subtitle = "Blocks needing observations are pink",
-         caption = "Data from the NC Bird Atlas") +
-    theme(plot.title = element_text(hjust = 0.5),
-          plot.subtitle = element_text(hjust = 0.5),
-          plot.caption = element_text(hjust = 0.054),
-          legend.position = c(0.095, 0.22))
-
-  return(the_plot)
+  ggplot() +
+    geom_sf(data = block_data, fill = "grey95", color = "grey70") +
+    geom_sf(data = highest, aes(fill = highest_category), color = NA) +
+    geom_sf(data = needed, fill = NA, color = "red", linewidth = 0.6) +
+    labs(title = species, subtitle = paste(source, season),
+         fill = "Highest breeding category") +
+    theme_minimal()
 }

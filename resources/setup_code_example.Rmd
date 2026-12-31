@@ -1,20 +1,58 @@
-Running the following lines of code will load the NCBA functions and connect to a table in the Atlas Cache
+---
+title: "Using local eBird downloads"
+output: html_document
+---
+
+Load the EBD-tools functions from the repository root:
+
 ```{r}
-# Set working directory to your code repo so that ncba functions can be loaded.
-setwd("~/Code/NCBA/resources")
-
-# Load the NCBA functions
-source("ebd_tools.R")
-
-# connect to a specific collection (table)
-connection <- connect_ncba_db(ncba_config = config, database = "ebd_mgmt", 
-                              collection = "ebd")
+source("resources/ebd_tools.R")
 ```
 
-Here is the same code without any comments
+Set paths to the EBD observations file and sampling-event file you downloaded.
+These files are read into memory, so start with a geographic or date-filtered
+download when working with limited memory.
+
 ```{r}
-setwd("~/Code/NCBA/resources")
-source("ebd_tools.R")
-connection <- connect_ncba_db(ncba_config = config, database = "ebd_mgmt", 
-                              collection = "ebd")
+observations_file <- "data/ebd.csv"
+sampling_file <- "data/sampling-events.csv"
 ```
+
+Read only the observations needed for an analysis:
+
+```{r}
+species_observations <- get_observations(
+  observations = observations_file,
+  species = "American Robin",
+  state = "North Carolina"
+)
+
+head(species_observations)
+```
+
+Read sampling-event records for the same area and an optional project:
+
+```{r}
+checklists <- get_checklists(
+  sampling = sampling_file,
+  state = "North Carolina",
+  project = NULL
+)
+
+head(checklists)
+```
+
+The functions also accept data frames, which is useful when records have
+already been loaded or prepared:
+
+```{r}
+filtered_observations <- get_observations(
+  observations = species_observations,
+  start_date = "2023-01-01",
+  end_date = "2023-12-31"
+)
+```
+
+Atlas and block-level analyses use caller-supplied block boundaries,
+breeding-date tables, and prediction tables. No data or credentials are fetched
+by the script.
